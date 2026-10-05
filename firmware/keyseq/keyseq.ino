@@ -11,6 +11,7 @@
 #include "sequencer.h"
 #include "menu.h"
 #include "link.h"
+#include "routing.h"
 
 //*** forward declarations ***
 void keyscanStep();
@@ -92,22 +93,6 @@ static uint32_t keyscanDebounce_lastPress_ms[5][13] = {{0}};   // debounce timer
 static uint32_t keyscanDebounce_lastRelease_ms[5][13] = {{0}};
 
 const char* keyNames[13] = {"C*", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C"}; // diagnostic print note names
-
-
-//*** note routing: keyboardABmode ***
-enum KeySeqRoute : uint8_t {
-  KEYSEQ_ROUTE_NONE = 0b00,
-  KEYSEQ_ROUTE_A    = 0b01,
-  KEYSEQ_ROUTE_B    = 0b10,
-  KEYSEQ_ROUTE_BOTH = 0b11
-};
-
-constexpr uint8_t CASIO_A_BIT = 0b01;
-constexpr uint8_t CASIO_B_BIT = 0b10;
-
-volatile KeySeqRoute active_keyseqRoute = KEYSEQ_ROUTE_BOTH;
-
-uint64_t currentNotes = 0;                // merged sequencer + keyboard notes
 
 //*** relays ***
 struct Relay {
@@ -261,11 +246,11 @@ else if (A == 0 && B == 3) {
     tempo = 255 - (18-(C*2));
   }
 
-  // keyboardABmode test
-  if (command == 0x020) active_keyseqRoute = KEYSEQ_ROUTE_NONE;
-  else if (command == 0x021) active_keyseqRoute = KEYSEQ_ROUTE_A;
-  else if (command == 0x022) active_keyseqRoute = KEYSEQ_ROUTE_B;
-  else if (command == 0x023) active_keyseqRoute = KEYSEQ_ROUTE_BOTH;
+  // keyboard routing
+  if (command == 0x020) routingSetRoute(KEYSEQ_ROUTE_NONE);
+  else if (command == 0x021) routingSetRoute(KEYSEQ_ROUTE_A);
+  else if (command == 0x022) routingSetRoute(KEYSEQ_ROUTE_B);
+  else if (command == 0x023) routingSetRoute(KEYSEQ_ROUTE_BOTH);
 
   // drone-mode relay
   if (command == 0x010) toggleRelay(0); // relays[0]
@@ -274,9 +259,6 @@ else if (A == 0 && B == 3) {
   menuSelection =  0xFFF;           // reset menu selection
   return;
 }
-
-
-
 
 //*** setup ***
 // note: order matters here (rows off before sequencer reset, i2c before mcp config)
@@ -297,18 +279,12 @@ void setup() {
   pinMode(P_col3, INPUT_PULLUP);
   pinMode(P_col4, INPUT_PULLUP);
   pinMode(P_col5, INPUT_PULLUP);
-  //pinMode(P_col6, INPUT_PULLUP);
-  //pinMode(P_col7, INPUT_PULLUP);
-  //pinMode(P_col8, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(P_col0), col0_ISR, FALLING); // interrupt on falling edge, calls col0_ISR
   attachInterrupt(digitalPinToInterrupt(P_col1), col1_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col2), col2_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col3), col3_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col4), col4_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col5), col5_ISR, FALLING);
-  //attachInterrupt(digitalPinToInterrupt(P_col6), col6_ISR, FALLING);
-  //attachInterrupt(digitalPinToInterrupt(P_col7), col7_ISR, FALLING);
-  //attachInterrupt(digitalPinToInterrupt(P_col8), col8_ISR, FALLING);
   writeRowsMask(0b000000);        // initial off
 
   // sequencer
@@ -325,19 +301,8 @@ void setup() {
   Wire.setClock(400000);          // 400 khz
 
   keyboardSetup();
-
   menuSetup();
 
-  /*
-  // keyscan: mcp23017 boot diagnostics
-  Serial.println("BOOT: Ping MCP23017 at 0x");               // acknowledge
-  Serial.print(MCP_I2CADDR, HEX);
-  Serial.print(" ... ");
-  Serial.println(mcpPing() ? "ACK" : "NO ACK");             // pass / fail
-  uint8_t MCP_IODIR_A_readback = mcpReadReg(MCP_IODIR_A);   // read back MCP_IODIR_A
-  Serial.print("MCP_IODIR_A readback: 0x");
-  Serial.println(MCP_IODIR_A_readback, HEX);
-  */
 }
 
 
@@ -374,18 +339,18 @@ void loop() {
     // merge sequencer + keyboard notes
     uint64_t snapshot_seqNotes;
     uint64_t snapshot_keyNotes;
-    uint64_t snapshot_keyseqRoute;
+    
     noInterrupts();
       snapshot_seqNotes = seqNotes;
       snapshot_keyNotes = keyNotes;
-      snapshot_keyseqRoute = active_keyseqRoute;
     interrupts();
 
-    currentNotes = snapshot_seqNotes | snapshot_keyNotes;
+    uint64_t currentNotes = snapshot_seqNotes | snapshot_keyNotes;
 
-    // keyboardABmode: route notes to casio a and/or b
-    uint64_t notesA = (snapshot_keyseqRoute & CASIO_A_BIT) ? currentNotes : 0;
-    uint64_t notesB = (snapshot_keyseqRoute & CASIO_B_BIT) ? currentNotes : 0;
+    uint64_t notesA;
+    uint64_t notesB;
+
+    routingApply(currentNotes, notesA, notesB);
 
     renderNotesToFrame(notesA, buildFrame); // renderer: fills buildFrame[0..10] with new notes
 
@@ -397,7 +362,6 @@ void loop() {
 
     // queue casio b's note mask for later i2c transmission
     secondaryLinkQueueNotes(notesB);
-
 
     return;
   }
