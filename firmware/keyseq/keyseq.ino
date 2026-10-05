@@ -1,7 +1,4 @@
 //*** keyseq primary ***
-// keyboard scan follower + sequencer for two casio mt-240s (primary arduino).
-// follows casio a's column scan and drives its row lines directly; keyboard/sequencer notes
-// routed to casio b are sent over i2c to the secondary arduino.
 
 //*** libraries ***
 #include <Arduino.h>
@@ -13,24 +10,19 @@
 #include "keyboard.h"
 #include "sequencer.h"
 #include "menu.h"
-
-
+#include "link.h"
 
 //*** forward declarations ***
 void keyscanStep();
-void sendNotes();
 void menuSelHandler(uint16_t command);
 
 //*** scan follower: column sense inputs ***
-const int P_col0 = 2;             // col0 interrupt pin
+const int P_col0 = 2;  
 const int P_col1 = 3;
 const int P_col2 = 4;
 const int P_col3 = 5;
 const int P_col4 = 6;
 const int P_col5 = 7;
-//const int P_col7 = 22;
-//const int P_col7 = 26; //24x
-//const int P_col8 = 40;
 
 //*** scan follower: row outputs ***
 GPIO_TypeDef* const ROW_PORT = GPIOK;
@@ -52,14 +44,13 @@ const uint32_t ROW_ALL_MASK =
 
 //*** scan follower: timing ***
 mbed::Timeout scanStartTimeout;       // hardware "timeout" timer
-
-constexpr uint32_t PREPULSE_US = 20;
+constexpr uint32_t PREPULSE_US = 20;  // col0 false positive timeout
 volatile uint32_t col10end_US  = 0;   // interrupt timestamp
 
 //*** scan follower: colcycle state machine (prevents re-arming / overlap) ***
 volatile bool interrupt_colcycleFlag = false;      // interrupt detected
 volatile bool pending_colcycleFlag = false;        // interrupt to be serviced + delay in loop (for prepulse)
-volatile bool active_colcycleFlag = false;  // col0 - col10
+volatile bool active_colcycleFlag = false;         // col0 - col10
 static volatile bool ended_colcycleFlag = false;   // col10 -> end-of-scan work in loop (rendering next frame)
 
 volatile uint8_t current_col = 0;
@@ -118,12 +109,6 @@ volatile KeySeqRoute active_keyseqRoute = KEYSEQ_ROUTE_BOTH;
 
 uint64_t currentNotes = 0;                // merged sequencer + keyboard notes
 
-//*** secondary arduino link (casio b, i2c) ***
-const uint8_t U2_I2CADDR = 0x12;
-volatile uint64_t notesSend = 0;          // casio b note mask, waiting for i2c transmission
-volatile bool send_Flag = false;          // true once notesSend has been sent for this cycle
-
-
 //*** relays ***
 struct Relay {
     uint8_t relay_pin;
@@ -133,9 +118,6 @@ struct Relay {
 Relay relays[] = {                        // relay pins
     {24, false},                          // relays[0], drone sw
 };
-
-
-
 
 //*** active song selection ***
 const SeqEvent* activeSequencerEvents = sequencerEvents_song0; // default
@@ -240,27 +222,6 @@ void col5_ISR() {
     col10end_US = micros();         // wait until end of col 10 in loop
   }
   else return;
-}
-
-
-
-
-//*** secondary arduino link functions ***
-// sends casio b's note mask (8 bytes, lsb first) once per col cycle
-void sendNotes() {
-  if (!send_Flag){
-    Wire.beginTransmission(U2_I2CADDR);
-    for (uint8_t i=0; i<8; i++) {
-      uint8_t sendByte = (notesSend >> (8*i)) & 0xFF;
-      Wire.write(sendByte);
-      //Serial.print(sendByte);
-    }
-
-    uint8_t err = Wire.endTransmission();
-    //Serial.println(err);
-
-    send_Flag = true;
-  }
 }
 
 
@@ -434,12 +395,10 @@ void loop() {
       buildFrame = (uint8_t*)swapPointer;
     interrupts();
 
-    // save casio b's note mask for later i2c transmission
-    noInterrupts();
-      notesSend = notesB;
-    interrupts();
+    // queue casio b's note mask for later i2c transmission
+    secondaryLinkQueueNotes(notesB);
 
-    send_Flag = false;
+
     return;
   }
 
@@ -448,6 +407,6 @@ void loop() {
     keyscanStep();
     menuService();
     menuSelHandler(menuSelection);
-    sendNotes();
+    secondaryLink();
   }
 }
