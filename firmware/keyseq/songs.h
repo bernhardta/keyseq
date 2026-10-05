@@ -1,4 +1,5 @@
 #pragma once
+#include "sequencer.h"
 
 //*** songs ***
 // note mapping: 0 = C1 ... 60 = C6

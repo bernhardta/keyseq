@@ -10,6 +10,9 @@
 #include "stm32h7xx_hal_gpio.h"
 #include <debounce.h>   
 
+#include "keyboard.h"
+#include "sequencer.h"
+
 
 
 //*** forward declarations ***
@@ -68,7 +71,7 @@ volatile uint32_t col10end_US  = 0;   // interrupt timestamp
 //*** scan follower: colcycle state machine (prevents re-arming / overlap) ***
 volatile bool interrupt_colcycleFlag = false;      // interrupt detected
 volatile bool pending_colcycleFlag = false;        // interrupt to be serviced + delay in loop (for prepulse)
-static volatile bool active_colcycleFlag = false;  // col0 - col10
+volatile bool active_colcycleFlag = false;  // col0 - col10
 static volatile bool ended_colcycleFlag = false;   // col10 -> end-of-scan work in loop (rendering next frame)
 
 volatile uint8_t current_col = 0;
@@ -80,25 +83,10 @@ static uint8_t frameB[11];
 static volatile uint8_t* activeFrame = frameA;     // pointers to current / next frame
 static uint8_t* buildFrame = frameB;
 
-
-//*** sequencer: types ***
-enum onOff : uint8_t { NOTE_OFF = 0, NOTE_ON = 1 }; // type with two possible states
-
-struct SeqEvent {                 // one sequencer event:
-  uint16_t    eventTicks;         // wait time before applying this event
-  onOff       eventType;          // NOTE_ON / NOTE_OFF
-  uint8_t     eventNote;          // note (0..60)
-};
-
 #include "songs.h" //songs library
 
 //*** sequencer: state ***
 volatile uint32_t tempo = 255;            // user set, range 0 to 255. (255 - tempo) ranges from 255 to 0
-static uint16_t waitTicks = 0;            // how many ticks to wait until next SeqEvent
-static uint16_t eventIndex = 0;           // index of sequencerEvents
-
-volatile uint64_t seqNotes = 0;           // 64b mask produced by sequencer
-
 
 //*** keyscan: pins & mcp23017 ***
 const uint8_t KEYSCAN_OCT_PINS[5] = {9, 10, 11, 12, 13}; // output pins for dx7 key scan
@@ -120,8 +108,6 @@ const uint32_t DEBOUNCE_TIME_MS = 5;      // debounce max time (ms)
 static int keyscanOct = 0;                // keyscan octave cycler (0-4)
 static uint32_t lastKeyscanTime_US = 0;   // keyscan octave timer
 static uint32_t octSettleUntil_US = 0;    // octave switch settle deadline
-
-volatile uint64_t keyNotes = 0;           // 64b mask produced by keyboard
 
 static uint32_t keyscanDebounce_lastPress_ms[5][13] = {{0}};   // debounce timers for individual keys, press / release
 static uint32_t keyscanDebounce_lastRelease_ms[5][13] = {{0}};
@@ -209,53 +195,9 @@ uint8_t lastEnableMask = 0xFF;
 static Button btn_incremental_enter(0, buttonHandler);
 static Button btn_incremental_clear(1, buttonHandler);
 
-
-
-
 //*** active song selection ***
 const SeqEvent* activeSequencerEvents = sequencerEvents_song0; // default
 uint16_t activeEventCount = eventCount_song0;
-
-
-//*** sequencer functions ***
-// apply event: changes seqNotes with note-on or note-off
-static inline void applyEvent(const SeqEvent& current_event) {  // reference to the current index of sequencerEvents
-  if (current_event.eventNote > 60) return;                     // ignore any out-of-bounds notes
-  uint64_t bit = (1ULL << current_event.eventNote);             // translate note value to 64b mask
-  if (current_event.eventType == NOTE_ON) seqNotes |= bit;      // NOTE_ON: or-mask a 1 into that bit position
-  else seqNotes &= ~bit;                                        // NOTE_OFF: and-mask a 0 into that bit position
-}
-
-// reset: called at setup and on song change
-void sequencerReset() {
-  noInterrupts();
-  seqNotes = 0;
-  eventIndex = 0;
-  if (activeEventCount == 0) {
-    waitTicks = 0;
-    interrupts();
-    return;
-  }
-  waitTicks = activeSequencerEvents[0].eventTicks;
-  interrupts();
-}
-
-// tick: called every col cycle x tempo
-void sequencerTick() {
-  if (activeEventCount == 0) return;  // no active sequencerEvents, nothing happens
-  if (waitTicks > 0) {                // ticks to wait between sequencerEvents
-    waitTicks--;
-    return;
-  }
-  while (true) {                                            // runs once waitTicks hits zero
-    applyEvent(activeSequencerEvents[eventIndex]);          // run the current event
-    eventIndex++;                                           // next event
-    if (eventIndex >= activeEventCount) eventIndex = 0;     // cycle back to the beginning once activeEventCount is reached
-    waitTicks = activeSequencerEvents[eventIndex].eventTicks; // set waitTicks to the eventTicks of the next event
-    if (waitTicks != 0) break;                              // eventTicks = 0: go straight to next event (chord), otherwise stop
-  }
-}
-
 
 //*** scan follower functions ***
 // renderer: takes a 64b note mask and outputs it as a frame (11 cols x 6 rows)
@@ -359,143 +301,6 @@ void col5_ISR() {
 }
 
 
-//*** keyscan: mcp23017 functions ***
-// diagnostic ping: returns true if the device acks at MCP_I2CADDR
-bool mcpPing() {
-  Wire.beginTransmission(MCP_I2CADDR);  // address the mcp23017
-  uint8_t err = Wire.endTransmission(); // 0 means ack
-  return (err == 0);
-}
-
-// write a single byte to an mcp23017 register (used to set up initial pin configurations)
-void mcpWriteReg(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(MCP_I2CADDR);  // begin i2c transmission
-  Wire.write(reg);                      // register address
-  Wire.write(val);                      // register value
-  Wire.endTransmission();               // end transaction
-}
-
-// read a single byte from an mcp23017 register
-uint8_t mcpReadReg(uint8_t reg) {
-  Wire.beginTransmission(MCP_I2CADDR);  // begin transmission to set register pointer
-  Wire.write(reg);                      // register address to read
-  if (Wire.endTransmission(false) != 0) { // diagnostic: not 0 means the device did not ack (address/bus problem)
-    return 0xFF;
-  }
-  uint8_t n = Wire.requestFrom(MCP_I2CADDR, (uint8_t)1); // request 1 byte
-  if (n != 1) {
-    return 0xFF;                        // diagnostic: no data received
-  }
-  return Wire.read();                   // return the byte
-}
-
-//*** keyscan functions ***
-static inline void writeKeyscanOctave(uint8_t oct) {
-  for (uint8_t i = 0; i < 5; i++) {
-    digitalWrite(KEYSCAN_OCT_PINS[i], (i == oct) ? HIGH : LOW);
-  }
-}
-
-void keyscanStep() {
-  uint32_t keyscanTime_US = micros();
-  if (keyscanTime_US - lastKeyscanTime_US >= KEYSCAN_TIME_US) { // next octave once KEYSCAN_TIME_US has passed
-    lastKeyscanTime_US = keyscanTime_US;  // reset keyscan time
-    keyscanOct++;
-    if (keyscanOct >= 5) keyscanOct = 0;
-    writeKeyscanOctave(keyscanOct);
-    octSettleUntil_US = keyscanTime_US + 100; // settle time after octave switch (us)
-    return;                                   // don't read in the same call we switched
-  }
-
-  // recently switched: wait for settle
-  if ((int32_t)(keyscanTime_US - octSettleUntil_US) < 0) return;
-
-  // only read when idle
-  if (active_colcycleFlag) return;
-
-  if (interrupt_colcycleFlag) return;
-  uint8_t portA = mcpReadReg(MCP_REG_A);  // read port a (keys C*-G)
-  if (interrupt_colcycleFlag) return;
-  uint8_t portB = mcpReadReg(MCP_REG_B);  // read port b (keys G#-C)
-  if (interrupt_colcycleFlag) return;
-  if (portA == 0xFF || portB == 0xFF) return;
-  uint16_t keyscanOct_presses = 0;                     // 13b mask of pressed keys in this octave
-  keyscanOct_presses |= (uint16_t)portA;               // GPA0..GPA7 into bits 0..7
-  keyscanOct_presses |= ((uint16_t)portB & 0x1F) << 8; // GPB0..GPB4 into bits 8..12
-
-  uint8_t keyscanOct_shift = (uint8_t)(keyscanOct * 12);
-
-  uint64_t snapshot_keyNotes;             // atomic snapshot, prevents interrupt from chopping 64b
-  noInterrupts();
-    snapshot_keyNotes = keyNotes;
-  interrupts();
-
-  // extract the held notes from this octave
-  uint16_t keyscanOct_currentPresses = (snapshot_keyNotes >> keyscanOct_shift) & 0x0FFF; // bits 0-11: normal notes in this octave
-
-  // bit 12: the octave's top C comes from the next octave's bottom C
-  if ( (keyscanOct_shift + 12) <= 60 && (snapshot_keyNotes & (1ULL << (keyscanOct_shift + 12))) ) keyscanOct_currentPresses |= (1U << 12);
-
-  uint16_t keyscanOct_rawPresses  =  keyscanOct_presses & ~keyscanOct_currentPresses; // new presses: rising edges, pre-debounce
-  uint16_t keyscanOct_rawReleases = ~keyscanOct_presses &  keyscanOct_currentPresses; // new releases: falling edges, pre-debounce
-
-  if (keyscanOct > 0) {                   // delete bit0 that isn't C*1 (C*2-5)
-    keyscanOct_rawPresses  &= ~(1U << 0);
-    keyscanOct_rawReleases &= ~(1U << 0);
-  }
-
-  uint16_t keyscanOct_newPresses  = 0;    // post-debounce new presses in octave
-  uint16_t keyscanOct_newReleases = 0;    // post-debounce new releases in octave
-  uint32_t keyscanDebounce_ms  = millis(); // ms timer for debounce
-
-  // for each key in octave: ignore jitter unless longer than DEBOUNCE_TIME_MS, then register a valid new press / release
-  for (int i = 0; i < 13; i++) {
-    if (interrupt_colcycleFlag) return;
-    if (keyscanOct_rawPresses & (1u << i)) {
-      if (keyscanDebounce_ms - keyscanDebounce_lastPress_ms[keyscanOct][i] > DEBOUNCE_TIME_MS) {
-        keyscanOct_newPresses |= (1u << i);                                 // register valid new press
-        keyscanDebounce_lastPress_ms[keyscanOct][i] = keyscanDebounce_ms;   // store press time
-  //      Serial.print(keyNames[i]); // diagnostic printing (remove if loop too slow)
-  //      Serial.print(keyscanOct+1);
-  //      Serial.println(" o");
-      }
-    }
-    if (keyscanOct_rawReleases & (1u << i)) {
-      if (keyscanDebounce_ms - keyscanDebounce_lastRelease_ms[keyscanOct][i] > DEBOUNCE_TIME_MS) {
-        keyscanOct_newReleases |= (1u << i);                                // register valid new release
-        keyscanDebounce_lastRelease_ms[keyscanOct][i] = keyscanDebounce_ms; // store release time
-   //     Serial.print(keyNames[i]); // diagnostic printing (remove if loop too slow)
-   //     Serial.print(keyscanOct+1);
-   //     Serial.println(" x");
-      }
-    }
-  }
-
-  if (keyscanOct > 0) {                   // safety: delete bit0 that isn't C*1 (C*2-5)
-    keyscanOct_newPresses  &= ~(1U << 0);
-    keyscanOct_newReleases &= ~(1U << 0);
-  }
-
-  // presses: bits 0..11 shift by keyscanOct_shift, bit 12 maps to shift+12
-  uint64_t keyscan_pressMask = ((uint64_t)(keyscanOct_newPresses & 0x0FFF)) << keyscanOct_shift;
-  if (keyscanOct_newPresses & (1U << 12)) {
-    if ((keyscanOct_shift + 12) <= 60) keyscan_pressMask |= (1ULL << (keyscanOct_shift + 12));
-  }
-
-  // releases: bits 0..11 shift by keyscanOct_shift, bit 12 maps to shift+12
-  uint64_t keyscan_releaseMask = ((uint64_t)(keyscanOct_newReleases & 0x0FFF)) << keyscanOct_shift;
-  if (keyscanOct_newReleases & (1U << 12)) {
-    if ((keyscanOct_shift + 12) <= 60) keyscan_releaseMask |= (1ULL << (keyscanOct_shift + 12));
-  }
-
-  uint64_t newMask;
-  noInterrupts();
-    newMask = keyNotes;
-    newMask |= keyscan_pressMask;
-    newMask &= ~keyscan_releaseMask;
-    keyNotes = newMask;
-  interrupts();
-}
 
 
 //*** secondary arduino link functions ***
@@ -538,55 +343,15 @@ void menuSelHandler(uint16_t command) {
   uint8_t B = (command >> 4) & 0xF;
   uint8_t C = command & 0xF;
 
-  // song select: each branch sets the song, clears held notes, resets transport
-  if (command == 0) {               // stop sequencer (temporarily, by playing song0 - no notes)
-    activeSequencerEvents = sequencerEvents_song0;
-    activeEventCount = eventCount_song0;
-    seqNotes = 0;
-    sequencerReset();
-  }
+  // song select
+if (command <= 6) {
+    sequencerSelectSong((uint8_t)command);
+}
 
-  else if (command == 1) {          // start & select song 1
-    activeSequencerEvents = sequencerEvents_song1;
-    activeEventCount = eventCount_song1;
-    seqNotes = 0;
-    sequencerReset();
-  }
-
-  else if (command == 2 ) {         // start & select song 2
-    activeSequencerEvents = sequencerEvents_song2;
-    activeEventCount = eventCount_song2;
-    seqNotes = 0;
-    sequencerReset();
-  }
-
-  else if (command == 3 ) {         // start & select song 3
-    activeSequencerEvents = sequencerEvents_song3;
-    activeEventCount = eventCount_song3;
-    seqNotes = 0;
-    sequencerReset();
-  }
-
-  else if (command == 4 ) {         // start & select song 4
-    activeSequencerEvents = sequencerEvents_song4;
-    activeEventCount = eventCount_song4;
-    seqNotes = 0;
-    sequencerReset();
-  }
-
-  else if (command == 5 ) {         // start & select song 5
-    activeSequencerEvents = sequencerEvents_song5;
-    activeEventCount = eventCount_song5;
-    seqNotes = 0;
-    sequencerReset();
-  }
-
-  else if (command == 6 ) {         // start & select song 6
-    activeSequencerEvents = sequencerEvents_song6;
-    activeEventCount = eventCount_song6;
-    seqNotes = 0;
-    sequencerReset();
-  }
+// tempo
+else if (A == 0 && B == 3) {
+    tempo = 255 - (18 - (C * 2));
+}
 
   // tempo
   else if (A == 0 && B == 3) {      // 0 3 x
@@ -863,23 +628,11 @@ void setup() {
     digitalWrite(r.relay_pin, LOW);
   }
 
-  // keyscan: octave outputs
-  for (uint8_t i = 0; i < 5; i++) {
-    pinMode(KEYSCAN_OCT_PINS[i], OUTPUT);
-    digitalWrite(KEYSCAN_OCT_PINS[i], LOW);
-  }
-  writeKeyscanOctave(0);
-  keyscanOct = 0;
-
   // i2c init
   Wire.begin();
   Wire.setClock(400000);          // 400 khz
 
-  // keyscan: configure mcp23017 pins
-  mcpWriteReg(MCP_IODIR_A, 0xFF); // all port a inputs
-  mcpWriteReg(MCP_IODIR_B, 0xFF); // all port b inputs
-  mcpWriteReg(MCP_GPPU_A,  0x00); // internal pull-ups off (external pulldowns)
-  mcpWriteReg(MCP_GPPU_B,  0x00);
+  keyboardSetup();
 
   /*// serial
   Serial.begin(115200);
