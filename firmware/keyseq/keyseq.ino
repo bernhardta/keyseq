@@ -1,7 +1,7 @@
 //*** keyseq primary ***
 
 #include <Arduino.h>
-#include <Wire.h> // arduino i2c library, used for the mcp23017 and the secondary arduino
+#include <Wire.h> // i2c, used for the mcp23017 and the secondary arduino
 
 #include "keyboard.h"
 #include "sequencer.h"
@@ -10,8 +10,6 @@
 #include "output.h"
 #include "scan.h"
 #include "commands.h"
-
-uint32_t colcycle_counter = 0;            // increments every col cycle
 
 // note: order matters here (rows off before sequencer reset, i2c before mcp config)
 void setup() {
@@ -31,19 +29,13 @@ void loop() {
     if (!scanFinishCycle()){
       return;
     }
-    // sequencer: tick every tempo division
-    colcycle_counter++;
-    if (colcycle_counter >= (255 - commandGetTempo())) {
-      colcycle_counter = 0;
-      sequencerTick();
-    }
-
+    sequencerClockStep();
     outputUpdate();
     return;
   }
 
   // idle-time services, only when colcycle is not running
-  if (!active_colcycleFlag) {
+  if (!scanIsActive()) {
     keyscanStep();
     menuService();
     commandService();

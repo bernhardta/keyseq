@@ -1,18 +1,14 @@
 #pragma once
 #include <Arduino.h>
 
-//used for keyboard.cpp
-extern volatile bool interrupt_colcycleFlag;
-extern volatile bool active_colcycleFlag;
-
-// Setup
 void scanSetup();
 
-// Scan-cycle servicing
 bool scanStartPending();
+bool scanInterruptPending();
+bool scanIsActive();
 bool scanEndPending();
 bool scanFinishCycle();
 
-// Frame-buffer interface
+// Frame-buffer
 uint8_t* scanBuildFrame();
 void scanCommitFrame();

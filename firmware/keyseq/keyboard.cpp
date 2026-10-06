@@ -101,13 +101,13 @@ void keyscanStep() {
   if ((int32_t)(keyscanTime_US - octSettleUntil_US) < 0) return;
 
   // only read when idle
-  if (active_colcycleFlag) return;
+  if (scanIsActive()) return;
 
-  if (interrupt_colcycleFlag) return;
+  if (scanInterruptPending()) return;
   uint8_t portA = mcpReadReg(MCP_REG_A);  // read port a (keys C*-G)
-  if (interrupt_colcycleFlag) return;
+  if (scanInterruptPending()) return;
   uint8_t portB = mcpReadReg(MCP_REG_B);  // read port b (keys G#-C)
-  if (interrupt_colcycleFlag) return;
+  if (scanInterruptPending()) return;
   if (portA == 0xFF || portB == 0xFF) return;
   uint16_t keyscanOct_presses = 0;                     // 13b mask of pressed keys in this octave
   keyscanOct_presses |= (uint16_t)portA;               // GPA0..GPA7 into bits 0..7
@@ -140,7 +140,7 @@ void keyscanStep() {
 
   // for each key in octave: ignore jitter unless longer than DEBOUNCE_TIME_MS, then register a valid new press / release
   for (int i = 0; i < 13; i++) {
-    if (interrupt_colcycleFlag) return;
+    if (scanInterruptPending()) return;
     if (keyscanOct_rawPresses & (1u << i)) {
       if (keyscanDebounce_ms - keyscanDebounce_lastPress_ms[keyscanOct][i] > DEBOUNCE_TIME_MS) {
         keyscanOct_newPresses |= (1u << i);                                 // register valid new press

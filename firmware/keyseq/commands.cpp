@@ -3,12 +3,6 @@
 #include "sequencer.h"
 #include "routing.h"
 
-volatile uint32_t tempo = 255; // user set, range 0 to 255. (255 - tempo) ranges from 255 to 0
-
-uint32_t commandGetTempo() {
-    return tempo;
-}
-
 //*** menu: command handler ***
 void commandService() {
   uint16_t command = menuSelection;
@@ -20,13 +14,13 @@ void commandService() {
   uint8_t C = command & 0xF;
 
   // song select
-if (command <= 6) {
+  if (command <= 6) {
     sequencerSelectSong((uint8_t)command);
-}
+  }
 
   // tempo
-  else if (A == 0 && B == 3) {   // 0 3 x
-    tempo = 255 - (18-(C*2));
+  else if (A == 0 && B == 3) {   // 03X
+    sequencerSetTempo(255 - (18-(C*2)));
   }
 
   // keyboard routing

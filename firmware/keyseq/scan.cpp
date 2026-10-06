@@ -45,10 +45,10 @@ constexpr uint32_t PREPULSE_US = 20;  // col0 false positive timeout
 volatile uint32_t col10end_US  = 0;   // interrupt timestamp
 
 //*** scan follower: colcycle state machine (prevents re-arming / overlap) ***
-volatile bool interrupt_colcycleFlag = false;      // interrupt detected
-static volatile bool pending_colcycleFlag = false;        // interrupt to be serviced + delay in loop (for prepulse)
-volatile bool active_colcycleFlag = false;         // col0 - col10
-static volatile bool ended_colcycleFlag = false;   // col10 -> end-of-scan work in loop (rendering next frame)
+static volatile bool interrupt_colcycleFlag = false; // interrupt detected
+static volatile bool pending_colcycleFlag = false; // interrupt to be serviced + delay in loop (for prepulse)
+static volatile bool active_colcycleFlag = false; // col0 - col10
+static volatile bool ended_colcycleFlag = false; // col10 -> end-of-scan work in loop (rendering next frame)
 
 static volatile uint8_t current_col = 0;
 
@@ -145,14 +145,13 @@ void col5_ISR() {
 }
 
 void scanSetup(){
-    // scan follower: row outputs (d48, d52, d30, d32, d34, d36)
+  // scan follower: row outputs (d48, d52, d30, d32, d34, d36)
   pinMode(48, OUTPUT);
   pinMode(52, OUTPUT);
   pinMode(30, OUTPUT);
   pinMode(32, OUTPUT);
   pinMode(34, OUTPUT);
   pinMode(36, OUTPUT);
-
   // scan follower: column sense inputs + interrupts
   pinMode(P_col0, INPUT_PULLUP);  // normally high colsense pin <- schmitt trigger, active low
   pinMode(P_col1, INPUT_PULLUP);
@@ -172,15 +171,21 @@ void scanSetup(){
 bool scanStartPending(){
   // high priority: start scanStartTimeout from col0 interrupt
   if (interrupt_colcycleFlag && !active_colcycleFlag && !pending_colcycleFlag) {
-
     interrupt_colcycleFlag = false;
     pending_colcycleFlag = true;
-
     scanStartTimeout.detach();                                      // safety
     scanStartTimeout.attach_us(&scanStart, (uint32_t)PREPULSE_US);  // timeout to midpoint of col0, calls scanStart()
     return true;
   }
   return false;
+}
+
+bool scanInterruptPending() {
+  return interrupt_colcycleFlag;
+}
+
+bool scanIsActive(){
+  return active_colcycleFlag;
 }
 
 bool scanEndPending() {
@@ -191,14 +196,12 @@ bool scanFinishCycle() {
     if ((uint32_t)(micros() - col10end_US) < 130) {
         return false;
     }
-
     writeRowsMask(0);
-
     current_col = 0;
     ended_colcycleFlag = false;
-
     return true;
 }
+
 
 uint8_t* scanBuildFrame() {
     return buildFrame;
@@ -206,11 +209,8 @@ uint8_t* scanBuildFrame() {
 
 void scanCommitFrame() {
     noInterrupts();
-
     volatile uint8_t* swapPointer = activeFrame;
-
     activeFrame = buildFrame;
     buildFrame = (uint8_t*)swapPointer;
-
     interrupts();
 }

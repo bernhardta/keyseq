@@ -9,6 +9,9 @@ volatile uint64_t seqNotes = 0;
 static const SeqEvent* activeSequencerEvents = sequencerEvents_song0;
 static uint32_t activeEventCount = eventCount_song0;
 
+static uint32_t tempo = 255; // user set, range 0 to 255. (255 - tempo) ranges from 255 to 0
+static uint32_t colcycle_counter = 0; // increments every col cycle
+
 // apply event: changes seqNotes with note-on or note-off
 static inline void applyEvent(const SeqEvent& current_event) {
     if (current_event.eventNote > 60) return;
@@ -21,28 +24,24 @@ static inline void applyEvent(const SeqEvent& current_event) {
         seqNotes &= ~bit;
 }
 
-
 // reset: called at setup and on song change
 void sequencerReset() {
     noInterrupts();
-
     seqNotes = 0;
     eventIndex = 0;
-
     if (activeEventCount == 0) {
         waitTicks = 0;
         interrupts();
         return;
-    }
+        }
 
     waitTicks = activeSequencerEvents[0].eventTicks;
-
+    
     interrupts();
 }
 
-
 // tick: called every col cycle x tempo
-void sequencerTick() {
+static void sequencerTick() {
     if (activeEventCount == 0) return;
 
     if (waitTicks > 0) {
@@ -65,6 +64,18 @@ void sequencerTick() {
     }
 }
 
+void sequencerClockStep() {
+    colcycle_counter++;
+
+    if (colcycle_counter >= (255 - tempo)) {
+        colcycle_counter = 0;
+        sequencerTick();
+    }
+}
+
+void sequencerSetTempo(uint32_t newTempo) {
+    tempo = newTempo;
+}
 
 // select active song
 void sequencerSelectSong(uint8_t song) {
