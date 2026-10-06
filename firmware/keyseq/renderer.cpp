@@ -1,5 +1,6 @@
 #include "renderer.h"
 
+// renderer: takes a 64b note mask and outputs it as a frame (11 cols x 6 rows)
 void renderNotesToFrame(uint64_t notes, uint8_t Frame[11]) {
   for (int c = 0; c < 11; c++) Frame[c] = 0; // clear last rendered frame
 

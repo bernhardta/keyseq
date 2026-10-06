@@ -15,22 +15,14 @@
 #include "relay.h"
 #include "renderer.h"
 #include "scan.h"
+#include "commands.h"
 
 //*** forward declarations ***
 void keyscanStep();
-void menuSelHandler(uint16_t command);
-
-
-
 
 volatile uint32_t colcycle_counter = 0;            // increments every col cycle
 
-
-
 #include "songs.h" //songs library
-
-//*** sequencer: state ***
-volatile uint32_t tempo = 255;            // user set, range 0 to 255. (255 - tempo) ranges from 255 to 0
 
 //*** keyscan: pins & mcp23017 ***
 const uint8_t KEYSCAN_OCT_PINS[5] = {9, 10, 11, 12, 13}; // output pins for dx7 key scan
@@ -62,77 +54,17 @@ const char* keyNames[13] = {"C*", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A
 const SeqEvent* activeSequencerEvents = sequencerEvents_song0; // default
 uint16_t activeEventCount = eventCount_song0;
 
-//*** scan follower functions ***
-// renderer: takes a 64b note mask and outputs it as a frame (11 cols x 6 rows)
-
-
-
-
-
-
-
-
-//*** menu: command handler ***
-void menuSelHandler(uint16_t command) {
-  if (!menuSelectionFlag) return;   // no event
-  menuSelectionFlag = false;        // consume event
-
-  uint8_t A = (command >> 8) & 0xF; // extract digits
-  uint8_t B = (command >> 4) & 0xF;
-  uint8_t C = command & 0xF;
-
-  // song select
-if (command <= 6) {
-    sequencerSelectSong((uint8_t)command);
-}
-
-// tempo
-else if (A == 0 && B == 3) {
-    tempo = 255 - (18 - (C * 2));
-}
-
-  // tempo
-  else if (A == 0 && B == 3) {      // 0 3 x
-    tempo = 255 - (18-(C*2));
-  }
-
-  // keyboard routing
-  if (command == 0x020) routingSetRoute(KEYSEQ_ROUTE_NONE);
-  else if (command == 0x021) routingSetRoute(KEYSEQ_ROUTE_A);
-  else if (command == 0x022) routingSetRoute(KEYSEQ_ROUTE_B);
-  else if (command == 0x023) routingSetRoute(KEYSEQ_ROUTE_BOTH);
-
-  // drone-mode relay
-  if (command == 0x010) relayToggle(0); // relays[0]
-
-  // end of menu handler
-  menuSelection =  0xFFF;           // reset menu selection
-  return;
-}
-
-//*** setup ***
 // note: order matters here (rows off before sequencer reset, i2c before mcp config)
 void setup() {
-
   scanSetup();
-
-  // sequencer
   sequencerReset();
-
-  // relays
- relaySetup();
-
-  // i2c init
-  Wire.begin();
-  Wire.setClock(400000);          // 400 khz
-
+  relaySetup();
+  Wire.begin(); // i2c init
+  Wire.setClock(400000); // 400 khz
   keyboardSetup();
   menuSetup();
-
 }
 
-
-//*** loop ***
 void loop() {
 
   if (scanStartPending()){
@@ -146,7 +78,7 @@ void loop() {
 
     // sequencer: tick every tempo division
     colcycle_counter++;
-    if (colcycle_counter >= (255 - tempo)) {
+    if (colcycle_counter >= (255 - commandGetTempo())) {
       colcycle_counter = 0;
       sequencerTick();
     }
@@ -180,7 +112,7 @@ void loop() {
   if (!active_colcycleFlag) {
     keyscanStep();
     menuService();
-    menuSelHandler(menuSelection);
+    commandService();
     secondaryLink();
   }
 }
