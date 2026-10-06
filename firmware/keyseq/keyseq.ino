@@ -12,6 +12,8 @@
 #include "menu.h"
 #include "link.h"
 #include "routing.h"
+#include "relay.h"
+#include "renderer.h"
 
 //*** forward declarations ***
 void keyscanStep();
@@ -94,34 +96,13 @@ static uint32_t keyscanDebounce_lastRelease_ms[5][13] = {{0}};
 
 const char* keyNames[13] = {"C*", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C"}; // diagnostic print note names
 
-//*** relays ***
-struct Relay {
-    uint8_t relay_pin;
-    bool relay_state;
-};
-
-Relay relays[] = {                        // relay pins
-    {24, false},                          // relays[0], drone sw
-};
-
 //*** active song selection ***
 const SeqEvent* activeSequencerEvents = sequencerEvents_song0; // default
 uint16_t activeEventCount = eventCount_song0;
 
 //*** scan follower functions ***
 // renderer: takes a 64b note mask and outputs it as a frame (11 cols x 6 rows)
-void renderNotesToFrame(uint64_t notes, uint8_t Frame[11]) {
-  for (int c = 0; c < 11; c++) Frame[c] = 0; // clear last rendered frame
 
-  for (int i = 0; i < 60; i++) {             // for every note bit set, compute and or-mask it into col/row
-    if (notes & (1ULL << i)) {
-      int col = i / 6;
-      int row = i % 6;
-      Frame[col] |= (1U << row);
-    }
-  }
-  if (notes & (1ULL << 60)) Frame[10] |= 0b000001; // special case: final single key (index 60) -> col 10 row 0
-}
 
 // gpio write to 6 rows -> npn/pnp switching
 static inline void writeRowsMask(uint8_t rowsmask) {
@@ -209,19 +190,6 @@ void col5_ISR() {
   else return;
 }
 
-
-//*** relay functions ***
-void toggleRelay(int index)
-{
-    relays[index].relay_state = !relays[index].relay_state;
-
-    digitalWrite(
-        relays[index].relay_pin,
-        relays[index].relay_state ? HIGH : LOW
-    );
-}
-
-
 //*** menu: command handler ***
 void menuSelHandler(uint16_t command) {
   if (!menuSelectionFlag) return;   // no event
@@ -253,7 +221,7 @@ else if (A == 0 && B == 3) {
   else if (command == 0x023) routingSetRoute(KEYSEQ_ROUTE_BOTH);
 
   // drone-mode relay
-  if (command == 0x010) toggleRelay(0); // relays[0]
+  if (command == 0x010) relayToggle(0); // relays[0]
 
   // end of menu handler
   menuSelection =  0xFFF;           // reset menu selection
@@ -291,10 +259,7 @@ void setup() {
   sequencerReset();
 
   // relays
-  for (auto &r : relays) {        // range-based for loop
-    pinMode(r.relay_pin, OUTPUT);
-    digitalWrite(r.relay_pin, LOW);
-  }
+ relaySetup();
 
   // i2c init
   Wire.begin();
