@@ -1,23 +1,23 @@
-// Cryptwarbler KeySeq — Secondary Controller Link
-// Receives the 64-bit MT-240 B note state from the primary controller
-// over I2C and exposes completed note updates to the secondary firmware.
+#include <Arduino.h>
 
 #include "link.h"
 #include <Wire.h>
 
-static constexpr uint8_t U2_I2CADDR = 0x12;
-
-static volatile uint64_t receivedNotes = 0;
-static volatile bool receivedFlag = false;
-
 static void receiveEvent(int byteCount);
+
+// Primary Arduino link: the note mask for the secondary MT-240, received over i2c.
+static constexpr uint8_t U2_I2CADDR = 0x12;   // I2c address of this (secondary) Arduino.
+static volatile uint64_t receivedNotes = 0;   // Latest complete note mask from the primary Arduino.
+static volatile bool receivedFlag = false;    // True once a new mask has arrived, until linkReadNotes() takes it.
 
 void linkSetup(){
   Wire.begin(U2_I2CADDR);
   Wire.onReceive(receiveEvent);
 }
 
-void receiveEvent(int byteCount) { //I2C, works like interrupt
+// Receive handler: called by Wire when the primary Arduino has sent a message (works like an interrupt).
+// A note mask is 8 bytes, lsb first. A message of any other length is ignored.
+void receiveEvent(int byteCount) {
   if (byteCount == 8) {
     uint64_t newNotes = 0;
     for (uint8_t i=0; i<8; i++) {
@@ -34,10 +34,11 @@ void receiveEvent(int byteCount) { //I2C, works like interrupt
   }
 }
 
+// Copies the received note mask and clears the flag. Interrupts are off in case the receive handler would disrupt it.
 bool linkReadNotes(uint64_t& notes){
   if (!receivedFlag) {
     return false;
-  } 
+  }
   noInterrupts();
     notes = receivedNotes;
     receivedFlag = false;

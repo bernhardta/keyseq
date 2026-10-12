@@ -1,4 +1,6 @@
-#pragma once
+// Output: takes each new note mask from Link and renders the secondary MT-240's frame for Scan.
 
-// Process newly received note state and prepare the next MT-240 B frame.
-void outputUpdate();
+#pragma once
+#include <Arduino.h>
+
+void outputUpdate(); // Called from loop() outside the scan cycle. Does nothing until a new note mask arrives.

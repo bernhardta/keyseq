@@ -1,11 +1,11 @@
+#include <Arduino.h>
+
 #include "scan.h"
 #include "mbed.h"
 #include "stm32h7xx_hal_gpio.h"
 
 static inline void writeRowsMask(uint8_t rowsmask);
-
 static void scanStart();
-
 static void col0_ISR();
 static void col1_ISR();
 static void col2_ISR();
@@ -13,7 +13,8 @@ static void col3_ISR();
 static void col4_ISR();
 static void col5_ISR();
 
-//*** scan follower: column sense inputs ***
+// Column sense inputs: one pin per column line of the MT-240, active low.
+// P_col1 to P_col5 each carry two columns (colN and colN+5), so 6 pins cover the 11 columns.
 const int P_col0 = 2;  
 const int P_col1 = 3;
 const int P_col2 = 4;
@@ -21,15 +22,16 @@ const int P_col3 = 5;
 const int P_col4 = 6;
 const int P_col5 = 7;
 
-//*** scan follower: row outputs ***
+// Row outputs: all six rows share one port and are set in a single direct register write, 
+// for minimum delay after the column strobe.
 GPIO_TypeDef* const ROW_PORT = GPIOK;
 
-const uint32_t ROW0_BIT = GPIO_PIN_0;  // d48
-const uint32_t ROW1_BIT = GPIO_PIN_2;  // d52
-const uint32_t ROW2_BIT = GPIO_PIN_3;  // d30
-const uint32_t ROW3_BIT = GPIO_PIN_4;  // d32
-const uint32_t ROW4_BIT = GPIO_PIN_5;  // d34
-const uint32_t ROW5_BIT = GPIO_PIN_6;  // d36
+const uint32_t ROW0_BIT = GPIO_PIN_0;  // D48.
+const uint32_t ROW1_BIT = GPIO_PIN_2;  // D52.
+const uint32_t ROW2_BIT = GPIO_PIN_3;  // D30.
+const uint32_t ROW3_BIT = GPIO_PIN_4;  // D32.
+const uint32_t ROW4_BIT = GPIO_PIN_5;  // D34.
+const uint32_t ROW5_BIT = GPIO_PIN_6;  // D36.
 
 const uint32_t ROW_ALL_MASK =
   ROW0_BIT |
@@ -39,26 +41,32 @@ const uint32_t ROW_ALL_MASK =
   ROW4_BIT |
   ROW5_BIT;
 
-//*** scan follower: timing ***
-mbed::Timeout scanStartTimeout;       // hardware "timeout" timer
-constexpr uint32_t PREPULSE_US = 20;  // col0 false positive timeout
-volatile uint32_t col10end_US  = 0;   // interrupt timestamp
+// Pre-pulse filter: the MT-240 regularly puts a short pulse on col0 that is not part of a scan cycle.
+// After the duration of PREPULSE_US, scanStart() checks the line again. 
+// The pre-pulse is over by then, while a real col0 strobe is still active.
+mbed::Timeout scanStartTimeout;       // One-shot hardware timer, calls scanStart().
+constexpr uint32_t PREPULSE_US = 20;  // Duration longer than the pre-pulse, shorter than the col0 strobe.
 
-//*** scan follower: colcycle state machine (prevents re-arming / overlap) ***
-static volatile bool interrupt_colcycleFlag = false; // interrupt detected
-static volatile bool pending_colcycleFlag = false; // interrupt to be serviced + delay in loop (for prepulse)
-static volatile bool active_colcycleFlag = false; // col0 - col10
-static volatile bool ended_colcycleFlag = false; // col10 -> end-of-scan work in loop (rendering next frame)
+volatile uint32_t col10end_US  = 0;   // Timestamp (micros) of the start of the last column.
 
-static volatile uint8_t current_col = 0;
+// Scan cycle state machine: the flags are raised in this order through a scan cycle.
+// They stop a new cycle from being armed while one is pending or in progress.
+static volatile bool interrupt_colcycleFlag = false; // Col0 edge seen by the isr, not yet picked up by loop().
+static volatile bool pending_colcycleFlag = false;   // Picked up by loop(), waiting PREPULSE_US to rule out the pre-pulse.
+static volatile bool active_colcycleFlag = false;    // Confirmed scan cycle, from col0 until col10 begins.
+static volatile bool ended_colcycleFlag = false;     // Col10 has begun, waiting for loop() to finish the cycle.
 
-//*** scan follower: frame buffers (ping-pong) ***
+static volatile uint8_t current_col = 0;             // Next column expected.
+
+// Frame buffers (ping-pong): the isrs only read activeFrame and Output only writes buildFrame
+// The two pointers are swapped once per scan cycle.
 static uint8_t frameA[11];
 static uint8_t frameB[11];
-static volatile uint8_t* activeFrame = frameA;     // pointers to current / next frame
+static volatile uint8_t* activeFrame = frameA;
 static uint8_t* buildFrame = frameB;
 
-// gpio write to 6 rows -> npn/pnp switching
+// Writes the 6 row outputs, which switch the npn/pnp row drivers.
+// BSRR sets and clears in one write, so all rows change at the same instant.
 static inline void writeRowsMask(uint8_t rowsmask) {
   uint32_t setMask = 0;
 
@@ -74,33 +82,37 @@ static inline void writeRowsMask(uint8_t rowsmask) {
   ROW_PORT->BSRR = (clearMask << 16) | setMask;
 }
 
-// called by scanStartTimeout at the midpoint of col0
+// Called by scanStartTimeout, after a duration of PREPULSE_US. Checks if the line on col0 is high,
+// indicating a false positive and cancelling the cycle. 
+// If low, initiates the scan-cycle follower isr state machine.
 static void scanStart() {
   scanStartTimeout.detach();
 
-  if (digitalRead(P_col0) == HIGH) { // pin inactive at col0 midpoint: it was the short pre-pulse (or a false positive), cancel
-    writeRowsMask(0b000000);         // clear rows
+  if (digitalRead(P_col0) == HIGH) { // False positive (pre-pulse), cancel.
+    writeRowsMask(0b000000);         // Clear rows.
     pending_colcycleFlag = false;
     return;
   }
   pending_colcycleFlag = false;
   active_colcycleFlag = true;
 
-  // col 0
+  // Pin still low: a real scan cycle.
+  // Drive the row note mask for col0, and the isrs take over from col1.
   current_col = 0;
   writeRowsMask(activeFrame[0] & 0x3F);
   current_col++;
 }
 
-//*** scan follower: column interrupts ***
-// col0 isr: must only flag/timestamp, no timer or digitalWrite allowed
+// Col0 isr: only raises a flag (No timer or digitalWrite is allowed inside the isr)
+// Loop() starts the pre-pulse timeout for it (see scanStartPending()).
 void col0_ISR() {
-  if (active_colcycleFlag || pending_colcycleFlag) return;
-  interrupt_colcycleFlag = true;    // interrupt flag
+  if (active_colcycleFlag || pending_colcycleFlag) return; // Ignore col0 edges once a cycle is pending or active.
+  interrupt_colcycleFlag = true;
   return;
 }
 
-// col1-col5 isrs: each pin handles two columns (colN and colN+5)
+// Col1 to col5 isrs: each pin fires twice per scan cycle (colN, then colN+5).
+// Value of current_col distinguishes between the two.
 void col1_ISR() {
   if (!active_colcycleFlag) return;
   if (current_col == 1) writeRowsMask(activeFrame[1] & 0x3F);
@@ -135,65 +147,55 @@ void col5_ISR() {
     writeRowsMask(activeFrame[5] & 0x3F);
     current_col++;
   }
-  else if (current_col == 10) {     // end of cycle flag
+  else if (current_col == 10) {     // Last column: hand the rest of the cycle over to loop().
     writeRowsMask(activeFrame[10] & 0x3F);
     active_colcycleFlag = false;
     ended_colcycleFlag = true;
-    col10end_US = micros();         // wait until end of col 10 in loop
+    col10end_US = micros();         // Timestamp of col10, used by scanFinishCycle() to wait it out.
   }
   else return;
 }
 
 void scanSetup(){
-  // scan follower: row outputs (d48, d52, d30, d32, d34, d36)
+  // Row outputs (D48, D52, D30, D32, D34, D36).
   pinMode(48, OUTPUT);
   pinMode(52, OUTPUT);
   pinMode(30, OUTPUT);
   pinMode(32, OUTPUT);
   pinMode(34, OUTPUT);
   pinMode(36, OUTPUT);
-  // scan follower: column sense inputs + interrupts
-  pinMode(P_col0, INPUT_PULLUP);  // normally high colsense pin <- schmitt trigger, active low
+  // Column sense inputs and interrupts.
+  pinMode(P_col0, INPUT_PULLUP);  // Fed by a schmitt trigger: normally high, low while the column is strobed.
   pinMode(P_col1, INPUT_PULLUP);
   pinMode(P_col2, INPUT_PULLUP);
   pinMode(P_col3, INPUT_PULLUP);
   pinMode(P_col4, INPUT_PULLUP);
   pinMode(P_col5, INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(P_col0), col0_ISR, FALLING); // interrupt on falling edge, calls col0_ISR
+  attachInterrupt(digitalPinToInterrupt(P_col0), col0_ISR, FALLING); // Falling edge = start of the column strobe.
   attachInterrupt(digitalPinToInterrupt(P_col1), col1_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col2), col2_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col3), col3_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col4), col4_ISR, FALLING);
   attachInterrupt(digitalPinToInterrupt(P_col5), col5_ISR, FALLING);
-  writeRowsMask(0b000000);        // initial off
+  writeRowsMask(0b000000);        // All rows off.
 }
 
+// Picks up the col0 flag and starts the pre-pulse timeout.
 bool scanStartPending(){
-  // high priority: start scanStartTimeout from col0 interrupt
   if (interrupt_colcycleFlag && !active_colcycleFlag && !pending_colcycleFlag) {
     interrupt_colcycleFlag = false;
     pending_colcycleFlag = true;
-    scanStartTimeout.detach();                                      // safety
-    scanStartTimeout.attach_us(&scanStart, (uint32_t)PREPULSE_US);  // timeout to midpoint of col0, calls scanStart()
+    scanStartTimeout.detach();                                      // Safety
+    scanStartTimeout.attach_us(&scanStart, (uint32_t)PREPULSE_US);  // Timeout to the midpoint of col0, calls scanStart().
     return true;
   }
   return false;
 }
 
-bool scanInterruptPending() {
-  return interrupt_colcycleFlag;
-}
-
-bool scanIsActive(){
-  return active_colcycleFlag;
-}
-
-bool scanEndPending() {
-    return ended_colcycleFlag;
-}
-
-bool scanFinishCycle() {
-    if ((uint32_t)(micros() - col10end_US) < 130) {
+// Checks if the final column (col10) of the scan cycle is still active,
+// then turns all rows off until the next scan cycle and resets state variables.
+bool scanFinishCycle() { 
+    if ((uint32_t)(micros() - col10end_US) < 130) { // Keep the rows driven for 130 us (the duration of the column strobe)
         return false;
     }
     writeRowsMask(0);
@@ -202,11 +204,27 @@ bool scanFinishCycle() {
     return true;
 }
 
+// Returns true if the col0 isr has flagged a new scan cycle that loop() has not picked up yet.
+bool scanInterruptPending() {
+  return interrupt_colcycleFlag;
+}
 
+// Returns true while a confirmed scan cycle is running.
+bool scanIsActive(){
+  return active_colcycleFlag;
+}
+
+// Returns true once col10 has begun and the cycle is waiting for scanFinishCycle().
+bool scanEndPending() {
+    return ended_colcycleFlag;
+}
+
+// Returns the frame buffer that Output writes the next scan cycle's row masks into.
 uint8_t* scanBuildFrame() {
     return buildFrame;
 }
 
+// Swaps the two frame pointers. Interrupts are off so a column isr cannot disrupt the swap.
 void scanCommitFrame() {
     noInterrupts();
     volatile uint8_t* swapPointer = activeFrame;

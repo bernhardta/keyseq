@@ -1,9 +1,9 @@
+// Songs: the note event lists played by Sequencer, one array and one event count per song.
+// Each event is {eventTicks, eventType, eventNote} (see SeqEvent in sequencer.h).
+// Note mapping: 0 = C1 ... 60 = C6.
+
 #pragma once
 #include "sequencer.h"
-
-//*** songs ***
-// note mapping: 0 = C1 ... 60 = C6
-// eventTicks = col cycles (x tempo) to wait before the event. 0 = simultaneous (chord).
 
 //*** song 0: silence (all notes off, used as stop) ***
 const SeqEvent sequencerEvents_song0[] = {

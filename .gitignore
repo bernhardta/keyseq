@@ -15,3 +15,7 @@ Thumbs.db
 *.tmp
 *.bak
 *~
+
+# Relay subsystem (temporary)
+firmware/keyseq/relay.h
+firmware/keyseq/relay.cpp

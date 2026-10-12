@@ -1,8 +1,10 @@
-#include "menu.h"
+#include <Arduino.h>
 #include <debounce.h>
 
-//*** menu / 7-seg: pins ***
+#include "menu.h"
 
+// Display pins: the three 7-segment digits share one BCD bus (A to D).
+// Each digit has its own latch enable.
 #define BCD_A   23
 #define BCD_B   25
 #define BCD_C   27
@@ -12,196 +14,152 @@
 #define BCD_en2 33
 #define BCD_en3 35
 
-#define incr_inA    39
-#define incr_inB    37
-#define incr_Enter  41
-#define incr_Clear  43
+// Input pins: encoder channels A and B, enter and clear buttons. All active low.
+#define ENC_A      39
+#define ENC_B      37
+#define BTN_ENTER  41
+#define BTN_CLEAR  43
 
-
-//*** menu / 7-seg: timing ***
-
+// Input polling interval
 const uint32_t MENU_POLL_US = 500;
 static uint32_t lastMenuPollUs = 0;
 
+// Menu state: the digit being edited, and the digits committed so far.
+static int digit = 0;               // Digit currently selected with the encoder, 0 to 9.
 
-//*** menu / 7-seg: state ***
+static int encoderCount = 5;        // Encoder step counter.
+static int lastEncA = HIGH;         // Channel A level at the last poll.
 
-static int digit = 0;
+static int committedDigits = 0;     // Number of digits committed (0 to 2).
+static int hundreds = 10;           // Committed digits, 10 = not entered yet.
+static int tens = 10;
+static int ones = 10;
 
-static int incrementer = 5;
-static int incr_a = HIGH;
-static int incr_a_prev = HIGH;
-
-static int menu_flag = 0;
-static int menuA = 10;
-static int menuB = 10;
-static int menuC = 10;
-
-
-// these are intentionally public through menu.h
-
+// Shared with Commands through menu.h.
 uint16_t menuSelection = 0xFFF;
 volatile bool menuSelectionFlag = false;
 
-
-// display state
-
+// Display state: the display is only rewritten when displayDirty is set.
 static volatile bool displayDirty = true;
 
-static uint8_t lastBCDValue = 0xFF;
+// Last values written to the pins, 0xFF = nothing written yet.
+static uint8_t lastBCDValue = 0xFF;    
 static uint8_t lastEnableMask = 0xFF;
 
 static void buttonHandler(uint8_t btnId, uint8_t btnState);
-static void pollButtons();
+static void pollInputs();
 
-void incremental_encoder();
-void incremental_enter();
-void incremental_clear();
+void readEncoder();
+void menuEnter();
+void menuClear();
 
 void updateDisplay();
 void writeBCD(uint8_t value);
 void setEnablePins(bool en1, bool en2, bool en3);
 
-//*** menu / 7-seg: debounced buttons ***
-static Button btn_incremental_enter(0, buttonHandler);
-static Button btn_incremental_clear(1, buttonHandler);
+// Debounced buttons: both report to buttonHandler().
+static Button enterButton(0, buttonHandler);
+static Button clearButton(1, buttonHandler);
 
-//*** menu: button handler ***
+// Runs the enter or clear action when a debounced button is pressed.
 static void buttonHandler(uint8_t btnId, uint8_t btnState) {
   if (btnState == BTN_PRESSED) {
-    if (btnId == 0) incremental_enter();
-    if (btnId == 1) incremental_clear();
-  } else {
-        //Serial.println("Released");
-  }
+    if (btnId == 0) menuEnter();
+    if (btnId == 1) menuClear();
+  } 
 }
 
-//*** menu: non-blocking service ***
+// Polls the inputs every MENU_POLL_US, and redraws the display only after a change.
 void menuService() {
   uint32_t now = micros();
 
-  // poll inputs on a timed basis instead of using delay()
   if ((uint32_t)(now - lastMenuPollUs) >= MENU_POLL_US) {
     lastMenuPollUs = now;
-    pollButtons();
+    pollInputs();
   }
 
-  // push display updates only when state changed
   if (displayDirty) {
     updateDisplay();
     displayDirty = false;
   }
 }
 
-//*** menu: poll inputs ***
-static void pollButtons() {
-  btn_incremental_enter.update(digitalRead(incr_Enter));
-  btn_incremental_clear.update(digitalRead(incr_Clear));
+// Feeds the buttons to the debouncer, and handles the encoder on any change of channel A.
+static void pollInputs() {
+  enterButton.update(digitalRead(BTN_ENTER));
+  clearButton.update(digitalRead(BTN_CLEAR));
 
-  // encoder is edge-driven off a, like original
-  if (digitalRead(incr_inA) != incr_a_prev) {
-    incremental_encoder();
+  if (digitalRead(ENC_A) != lastEncA) {
+    readEncoder();
   }
 }
 
-//*** menu: encoder handler ***
-// keeps the threshold/hysteresis logic intentionally. only updates state and marks displayDirty.
-void incremental_encoder() {
-  incr_a = digitalRead(incr_inA);
+// Steps the selected digit up or down.
+// Each edge on channel A moves encoderCount by one. For debouncing, the digit only changes once encoderCount
+// is two steps away from 5. Digit wraps from 9 to 0.
+void readEncoder() {
+  int encA = digitalRead(ENC_A);
 
-  // if b != a => cw, else ccw
-  if (digitalRead(incr_inB) != incr_a) {
-    incrementer++;
-  } else {
-    incrementer--;
-  }
+  if (digitalRead(ENC_B) != encA) encoderCount++; // B differs from A: clockwise.
+  else encoderCount--;                            // Otherwise counter-clockwise.
 
   bool digitChanged = false;
 
-  if (incrementer >= 7) {
+  if (encoderCount >= 7) {
     digit++;
     if (digit == 10) digit = 0;
-    incrementer = 5;
+    encoderCount = 5;
     digitChanged = true;
   }
 
-  if (incrementer <= 3) {
+  if (encoderCount <= 3) {
     digit--;
     if (digit == -1) digit = 9;
-    incrementer = 5;
+    encoderCount = 5;
     digitChanged = true;
   }
 
   if (digitChanged) {
     displayDirty = true;
   }
-
-  /* kept for debugging
-  Serial.print("Position: ");
-  Serial.println(incrementer);
-  Serial.print("Digit: ");
-  Serial.println(digit); */
-
-  incr_a_prev = incr_a;
+  
+  lastEncA = encA;
 }
 
-//*** menu: enter button ***
-// state transitions only, display update deferred by dirty flag
-void incremental_enter() {
-  //Serial.println("Incr. Enter");
+// Commits the selected digit, freezes it on the display, and moves on to the next digit.
+// The third enter packs the three digits into menuSelection for Commands.
+void menuEnter() {
+  int enteredDigit = digit;
 
-  if (menu_flag == 3) {
-    incremental_clear();
-    return;
-  }
+  writeBCD((uint8_t)enteredDigit);  // Make sure the bus shows the digit before it is frozen.
 
-  int committedDigit = digit;
+  if (committedDigits == 0) {
+    hundreds = enteredDigit;
 
-  // make sure the bcd bus is showing the digit we want to freeze/latch
-  writeBCD((uint8_t)committedDigit);
+    digitalWrite(BCD_en1, HIGH);      // Freeze the first digit, the second one now follows the bus.
 
-  if (menu_flag == 0) {
-    menuA = committedDigit;
-
-    // freeze a, enable b
-    digitalWrite(BCD_en1, HIGH);
-
-    menu_flag = 1;
-    digit = 0;              // next editable digit starts at 0
+    committedDigits = 1;
+    digit = 0;                        // The next digit starts at 0.
     displayDirty = true;
-
-    //Serial.print("Selection: ");
-    //Serial.println(menuA);
     return;
   }
 
-  if (menu_flag == 1) {
-    menuB = committedDigit;
+  if (committedDigits == 1) {
+    tens = enteredDigit;
 
-    // freeze b, enable c
-    digitalWrite(BCD_en2, HIGH);
+    digitalWrite(BCD_en2, HIGH);      // Freeze the second digit, the third one now follows the bus.
 
-    menu_flag = 2;
+    committedDigits = 2;
     digit = 0;
     displayDirty = true;
-
-    //Serial.print("Selection: ");
-    //Serial.print(menuA);
-    //Serial.print(":");
-    //Serial.println(menuB);
     return;
   }
 
-  if (menu_flag == 2) {
-    menuC = committedDigit;
+  if (committedDigits == 2) {
+    ones = enteredDigit;
 
-    // freeze c / finalize
-    //digitalWrite(BCD_en3, HIGH); disable freeze:
-
-    //menu_flag = 3;
-
-    menuSelection = (menuA << 8) | (menuB << 4) | menuC; // pack
-    menuSelectionFlag = true;                            // flag
+    menuSelection = (hundreds << 8) | (tens << 4) | ones; // One digit per nibble.
+    menuSelectionFlag = true;                            // Picked up by commandService().
 
     displayDirty = true;
 
@@ -209,16 +167,14 @@ void incremental_enter() {
   }
 }
 
-//*** menu: clear button ***
-void incremental_clear() {
-  //Serial.println("Incr. Clear");
-
-  menu_flag = 0;
+// Discards the digits entered so far, unfreezes the display, and starts over at the first digit.
+void menuClear() {
+  committedDigits = 0;
   digit = 0;
 
-  menuA = 10;
-  menuB = 10;
-  menuC = 10;
+  hundreds = 10;
+  tens = 10;
+  ones = 10;
 
   menuSelection = 0xFFF;
   menuSelectionFlag = false;
@@ -230,12 +186,8 @@ void incremental_clear() {
   displayDirty = true;
 }
 
-//*** 7-seg: display update ***
-// bcd output always reflects the current editable digit.
-// enable pins reflect how many menu digits have been committed:
-// - en1 high after a entered
-// - en2 high after b entered
-// - en3 high after c entered
+// Shows the selected digit on the bus, and freezes one display digit per committed digit:
+// en1 high after the first digit, en2 after the second.
 void updateDisplay() {
   writeBCD((uint8_t)digit);
 
@@ -243,15 +195,13 @@ void updateDisplay() {
   bool en2 = false;
   bool en3 = false;
 
-  if (menu_flag >= 1) en1 = true;
-  if (menu_flag >= 2) en2 = true;
-  if (menu_flag >= 3) en3 = true;
+  if (committedDigits >= 1) en1 = true;
+  if (committedDigits >= 2) en2 = true;
 
   setEnablePins(en1, en2, en3);
 }
 
-//*** 7-seg: bcd writer ***
-// replaces digitchange() plus zero()...nine(). uses cached state to avoid redundant digitalWrites.
+// Writes a digit (0 to 9) to the BCD bus. Skips the write if the value has not changed.
 void writeBCD(uint8_t value) {
   if (value > 9) return;
 
@@ -264,8 +214,7 @@ void writeBCD(uint8_t value) {
   digitalWrite(BCD_D, (value >> 3) & 0x01);
 }
 
-//*** 7-seg: enable pin writer ***
-// cached state. bit0 -> en1, bit1 -> en2, bit2 -> en3
+// Writes the three latch enables (bit 0 = en1, bit 1 = en2, bit 2 = en3). Skips the write if they have not changed.
 void setEnablePins(bool en1, bool en2, bool en3) {
   uint8_t newMask = (en1 ? 0x01 : 0x00) |
                     (en2 ? 0x02 : 0x00) |
@@ -279,8 +228,9 @@ void setEnablePins(bool en1, bool en2, bool en3) {
   digitalWrite(BCD_en3, en3 ? HIGH : LOW);
 }
 
+// Sets up the display and input pins, and shows the starting digit.
 void menuSetup() {
- // menu / 7-seg
+  // Display outputs.
   pinMode(BCD_A, OUTPUT);
   pinMode(BCD_B, OUTPUT);
   pinMode(BCD_C, OUTPUT);
@@ -289,11 +239,13 @@ void menuSetup() {
   pinMode(BCD_en2, OUTPUT);
   pinMode(BCD_en3, OUTPUT);
 
-  pinMode(incr_inA, INPUT_PULLUP);
-  pinMode(incr_inB, INPUT_PULLUP);
-  pinMode(incr_Enter, INPUT_PULLUP);
-  pinMode(incr_Clear, INPUT_PULLUP);
+  // Encoder and button inputs.
+  pinMode(ENC_A, INPUT_PULLUP);
+  pinMode(ENC_B, INPUT_PULLUP);
+  pinMode(BTN_ENTER, INPUT_PULLUP);
+  pinMode(BTN_CLEAR, INPUT_PULLUP);
 
+  // All display outputs low: bus at 0, no digit frozen.
   digitalWrite(BCD_A, LOW);
   digitalWrite(BCD_B, LOW);
   digitalWrite(BCD_C, LOW);
@@ -302,7 +254,7 @@ void menuSetup() {
   digitalWrite(BCD_en2, LOW);
   digitalWrite(BCD_en3, LOW);
 
-  incr_a_prev = digitalRead(incr_inA);
+  lastEncA = digitalRead(ENC_A);  // Start from the encoder's current position.
   displayDirty = true;
   updateDisplay();
 }

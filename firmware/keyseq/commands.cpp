@@ -1,35 +1,38 @@
+#include <Arduino.h>
+
 #include "commands.h"
 #include "menu.h"
 #include "sequencer.h"
 #include "routing.h"
 
-//*** menu: command handler ***
+// Decodes and runs the command entered in Menu, then resets the selection.
+// The command is encoded as one BCD digit per nibble, e.g. 0x123 for 123.
 void commandService() {
-  uint16_t command = menuSelection;
-  if (!menuSelectionFlag) return;   // no event
-  menuSelectionFlag = false;        // consume event
+  uint16_t command = menuSelection;   // Menu: the last entered command.
+  if (!menuSelectionFlag) return;     // Menu: no new command entered.
+  menuSelectionFlag = false;          // Menu: consume the event.
 
-  uint8_t A = (command >> 8) & 0xF; // extract digits
-  uint8_t B = (command >> 4) & 0xF;
-  uint8_t C = command & 0xF;
+  uint8_t A = (command >> 8) & 0xF;   // Hundreds
+  uint8_t B = (command >> 4) & 0xF;   // Tens
+  uint8_t C = command & 0xF;          // Ones
 
-  // song select
+  // Song select: 00X, for songs 0 to 6.
   if (command <= 6) {
-    sequencerSelectSong((uint8_t)command);
+    sequencerSelectSong((uint8_t)command); // Sequencer: switch to song X.
   }
 
-  // tempo
-  else if (A == 0 && B == 3) {   // 03X
-    sequencerSetTempo(255 - (18-(C*2)));
+  // Tempo: 1XX, where 100 is the slowest and 199 is the fastest (default).
+  else if (A == 1) {
+    uint32_t level = (B * 10) + C;   // 0 to 99.
+    sequencerSetTempo(156 + level);  // Sequencer: tempo 156 to 255, each step down adds one scan cycle per tick.
   }
 
-  // keyboard routing
-  if (command == 0x020) routingSetRoute(KEYSEQ_ROUTE_NONE);
-  else if (command == 0x021) routingSetRoute(KEYSEQ_ROUTE_A);
-  else if (command == 0x022) routingSetRoute(KEYSEQ_ROUTE_B);
-  else if (command == 0x023) routingSetRoute(KEYSEQ_ROUTE_BOTH);
+  // Routing: 20X selects which MT-240 receives the notes.
+  if (command == 0x200) routingSetRoute(KEYSEQ_ROUTE_NONE);       // Routing: no MT-240.
+  else if (command == 0x201) routingSetRoute(KEYSEQ_ROUTE_A);     // Routing: primary MT-240 only.
+  else if (command == 0x202) routingSetRoute(KEYSEQ_ROUTE_B);     // Routing: secondary MT-240 only.
+  else if (command == 0x203) routingSetRoute(KEYSEQ_ROUTE_BOTH);  // Routing: both MT-240s.
 
-  // end of menu handler
-  menuSelection =  0xFFF;           // reset menu selection
+  menuSelection = 0xFFF;              // Menu: reset the selection to "no command".
   return;
 }

@@ -1,46 +1,32 @@
-// Cryptwarbler KeySeq — Secondary Note Output
-// Receives the current MT-240 B note state, renders it into the local
-// 11x6 scan-frame representation, and commits it for the next scan cycle.
+#include <Arduino.h>
 
 #include "output.h"
 #include "link.h"
 #include "scan.h"
 
-#include <Arduino.h>
+static uint64_t currentNotes = 0; // Note mask last received from the primary Arduino.
 
-static uint64_t currentNotes = 0;
+// Renders a note mask into a frame (11 columns x 6 rows): note i goes to column i / 6, row i % 6.
+static void renderNotesToFrame(uint64_t notes, uint8_t Frame[11]) {
+  for (int c = 0; c < 11; c++) Frame[c] = 0; // Clear the old frame left in this buffer.
 
-// renderer function: takes the 64b seqNotes and outputs it as a frame: 8b 11x6 array
-static void renderNotesToFrame(uint64_t notes, uint8_t Frame[11]) {  // input is currentNotes,  
-  for (int c = 0; c < 11; c++) Frame[c] = 0; // clear last rendered Frame
-
-  for (int i = 0; i < 60; i++) { //cycles thru all currentNotes, if there is a note in bit position i, compute and or-mask it into col/row
-    if (notes & (1ULL << i)) { 
+  for (int i = 0; i < 60; i++) {             // Notes 0 to 59 fill columns 0 to 9.
+    if (notes & (1ULL << i)) {
       int col = i / 6;
       int row = i % 6;
       Frame[col] |= (1U << row);
     }
   }
-  if (notes & (1ULL << 60)) Frame[10] |= 0b000001; // special case: final single key (index 60) -> column 10 row 0
+  if (notes & (1ULL << 60)) Frame[10] |= 0b000001; // Note 60 (C6) is the only key in column 10, on row 0.
 }
 
 void outputUpdate(){
-// Never rebuild/swap frames during an active MT-240 scan.
-    if (scanIsActive()) {
-        return;
-    }
-
-    // Nothing to do unless the primary sent a new note state.
-    if (!linkReadNotes(currentNotes)) {
-        return;
-    }
-
-    // Render into the inactive frame.
-    renderNotesToFrame(
-        currentNotes,
-        scanBuildFrame()
-    );
-
-    // Make the completed frame active for the next scan.
-    scanCommitFrame();
+  if (scanIsActive()) {               // Scan: a scan cycle is running, so the frames are not swapped.
+    return;
+  }
+  if (!linkReadNotes(currentNotes)) { // Link: no new notes from the primary Arduino.
+    return;
+  }
+  renderNotesToFrame(currentNotes, scanBuildFrame()); // Scan: render into the build frame.
+  scanCommitFrame();                                  // Scan: swap it in for the next scan cycle.
 }

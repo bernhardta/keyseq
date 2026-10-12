@@ -1,188 +1,192 @@
-#include "keyboard.h"
+#include <Arduino.h>
 #include <Wire.h>
+
+#include "keyboard.h"
 #include "scan.h"
 
-//*** keyscan: pins & mcp23017 ***
-const uint8_t KEYSCAN_OCT_PINS[5] = {9, 10, 11, 12, 13};
+// Octave select outputs: one pin per octave, driven high while that octave is read.
+const uint8_t OCT_PINS[5] = {9, 10, 11, 12, 13};
 
+// MCP23017 i2c port expander: reads the 13 keys of the selected octave.
 const uint8_t MCP_I2CADDR = 0x20;
 
-const uint8_t MCP_IODIR_A = 0x00;
+// Mcp23017 register addresses (IOCON.BANK = 0).
+const uint8_t MCP_IODIR_A = 0x00;  // Pin direction, 1 = input.
 const uint8_t MCP_IODIR_B = 0x01;
-const uint8_t MCP_GPPU_A  = 0x0C;
+const uint8_t MCP_GPPU_A  = 0x0C;  // Internal pull-ups, 1 = on.
 const uint8_t MCP_GPPU_B  = 0x0D;
-const uint8_t MCP_REG_A   = 0x12;
+const uint8_t MCP_REG_A   = 0x12;  // Port levels (GPIOA, GPIOB).
 const uint8_t MCP_REG_B   = 0x13;
 
-//*** keyscan: timing & state ***
-const uint32_t KEYSCAN_TIME_US = 200;
-const uint32_t DEBOUNCE_TIME_MS = 5;
+// Timing: each octave is selected for OCT_TIME_US, and read after it has settled.
+const uint32_t OCT_TIME_US = 200;
+const uint32_t DEBOUNCE_TIME_MS = 5;   // Minimum time between two accepted presses (or releases) of a key.
 
-static int keyscanOct = 0;
-static uint32_t lastKeyscanTime_US = 0;
-static uint32_t octSettleUntil_US = 0;
+static int currentOct = 0;                  // Octave currently selected, 0 to 4.
+static uint32_t lastOctSwitch_US = 0;     // Time of the last octave switch.
+static uint32_t octSettleUntil_US = 0;      // No read before this time, while the octave line settles.
 
-volatile uint64_t keyNotes = 0;
+volatile uint64_t keyNotes = 0;             // Shared with Output through keyboard.h.
 
-static uint32_t keyscanDebounce_lastPress_ms[5][13] = {{0}};
-static uint32_t keyscanDebounce_lastRelease_ms[5][13] = {{0}};
+// Debounce: time of the last accepted press and release, per octave and key.
+static uint32_t lastPress_ms[5][13] = {{0}};
+static uint32_t lastRelease_ms[5][13] = {{0}};
 
+// Key names for diagnostic printing. C is the top C of an octave (C* is the bottom C of Octave 0)
 static const char* keyNames[13] = {
     "C*", "C#", "D", "D#", "E", "F", "F#",
     "G", "G#", "A", "A#", "B", "C"
 };
 
-//*** keyscan: mcp23017 functions ***
-// diagnostic ping: returns true if the device acks at MCP_I2CADDR
+// Diagnostic ping: returns true if the mcp23017 acks at MCP_I2CADDR.
 bool mcpPing() {
-  Wire.beginTransmission(MCP_I2CADDR);  // address the mcp23017
-  uint8_t err = Wire.endTransmission(); // 0 means ack
+  Wire.beginTransmission(MCP_I2CADDR);
+  uint8_t err = Wire.endTransmission(); // 0 = ack.
   return (err == 0);
 }
 
-// write a single byte to an mcp23017 register (used to set up initial pin configurations)
+// Writes one byte to an MCP23017 register. Used for the pin configuration in keyboardSetup().
 void mcpWriteReg(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(MCP_I2CADDR);  // begin i2c transmission
-  Wire.write(reg);                      // register address
-  Wire.write(val);                      // register value
-  Wire.endTransmission();               // end transaction
+  Wire.beginTransmission(MCP_I2CADDR);
+  Wire.write(reg);                      // Register address.
+  Wire.write(val);                      // Register value.
+  Wire.endTransmission();
 }
 
-// read a single byte from an mcp23017 register
+// Reads one byte from an MCP23017 register. Returns 0xFF if the device does not respond.
 uint8_t mcpReadReg(uint8_t reg) {
-  Wire.beginTransmission(MCP_I2CADDR);  // begin transmission to set register pointer
-  Wire.write(reg);                      // register address to read
-  if (Wire.endTransmission(false) != 0) { // diagnostic: not 0 means the device did not ack (address/bus problem)
+  Wire.beginTransmission(MCP_I2CADDR);
+  Wire.write(reg);                        // Set the register pointer.
+  if (Wire.endTransmission(false) != 0) { // Repeated start. Not 0 = no ack (address or bus problem).
     return 0xFF;
   }
-  uint8_t n = Wire.requestFrom(MCP_I2CADDR, (uint8_t)1); // request 1 byte
+  uint8_t n = Wire.requestFrom(MCP_I2CADDR, (uint8_t)1);
   if (n != 1) {
-    return 0xFF;                        // diagnostic: no data received
+    return 0xFF;                          // No data received.
   }
-  return Wire.read();                   // return the byte
+  return Wire.read();
 }
 
-//*** keyscan functions ***
-static inline void writeKeyscanOctave(uint8_t oct) {
+// Drives the selected octave line high and all the others low.
+static inline void selectOctave(uint8_t oct) {
   for (uint8_t i = 0; i < 5; i++) {
-    digitalWrite(KEYSCAN_OCT_PINS[i], (i == oct) ? HIGH : LOW);
+    digitalWrite(OCT_PINS[i], (i == oct) ? HIGH : LOW);
   }
 }
 
+// Sets up the octave outputs, selects the first octave, and configures the mcp23017.
 void keyboardSetup() {
-    // octave outputs
+    // Octave outputs, all low.
     for (uint8_t i = 0; i < 5; i++) {
-        pinMode(KEYSCAN_OCT_PINS[i], OUTPUT);
-        digitalWrite(KEYSCAN_OCT_PINS[i], LOW);
+        pinMode(OCT_PINS[i], OUTPUT);
+        digitalWrite(OCT_PINS[i], LOW);
     }
 
-    writeKeyscanOctave(0);
-    keyscanOct = 0;
+    selectOctave(0);
+    currentOct = 0;
 
-    // configure MCP23017
+    // Mcp23017: all 16 pins inputs, internal pull-ups off.
     mcpWriteReg(MCP_IODIR_A, 0xFF);
     mcpWriteReg(MCP_IODIR_B, 0xFF);
     mcpWriteReg(MCP_GPPU_A,  0x00);
     mcpWriteReg(MCP_GPPU_B,  0x00);
 }
 
-void keyscanStep() {
-  uint32_t keyscanTime_US = micros();
-  if (keyscanTime_US - lastKeyscanTime_US >= KEYSCAN_TIME_US) { // next octave once KEYSCAN_TIME_US has passed
-    lastKeyscanTime_US = keyscanTime_US;  // reset keyscan time
-    keyscanOct++;
-    if (keyscanOct >= 5) keyscanOct = 0;
-    writeKeyscanOctave(keyscanOct);
-    octSettleUntil_US = keyscanTime_US + 100; // settle time after octave switch (us)
-    return;                                   // don't read in the same call we switched
+// Each call either A) steps to the next octave, or B) reads the current one and updates keyNotes.
+// Each octave reads 13 keys, C to C. The shared C belongs to the lower octave's bit 12,
+// so bit 0 is ignored in every octave except the first (C*).
+// The read is abandoned whenever a scan cycle starts, so it never delays Scan.
+void keyboardStep() {
+  uint32_t now_US = micros();
+  if (now_US - lastOctSwitch_US >= OCT_TIME_US) { // Next octave once OCT_TIME_US has passed.
+    lastOctSwitch_US = now_US;
+    currentOct++;
+    if (currentOct >= 5) currentOct = 0;
+    selectOctave(currentOct);
+    octSettleUntil_US = now_US + 100; // Settle time after the octave switch (us).
+    return;                                   // Don't read in the same call as the switch.
   }
 
-  // recently switched: wait for settle
-  if ((int32_t)(keyscanTime_US - octSettleUntil_US) < 0) return;
+  // Recently switched: wait for the octave line to settle.
+  if ((int32_t)(now_US - octSettleUntil_US) < 0) return;
+  if (scanIsActive()) return;         // Scan: a scan cycle is running.
+  if (scanInterruptPending()) return; // Scan: a scan cycle is starting.
 
-  // only read when idle
-  if (scanIsActive()) return;
-
+  uint8_t portA = mcpReadReg(MCP_REG_A);  // Port A: keys C* to G.
   if (scanInterruptPending()) return;
-  uint8_t portA = mcpReadReg(MCP_REG_A);  // read port a (keys C*-G)
+  uint8_t portB = mcpReadReg(MCP_REG_B);  // Port B: keys G# to C.
   if (scanInterruptPending()) return;
-  uint8_t portB = mcpReadReg(MCP_REG_B);  // read port b (keys G#-C)
-  if (scanInterruptPending()) return;
-  if (portA == 0xFF || portB == 0xFF) return;
-  uint16_t keyscanOct_presses = 0;                     // 13b mask of pressed keys in this octave
-  keyscanOct_presses |= (uint16_t)portA;               // GPA0..GPA7 into bits 0..7
-  keyscanOct_presses |= ((uint16_t)portB & 0x1F) << 8; // GPB0..GPB4 into bits 8..12
+  if (portA == 0xFF || portB == 0xFF) return;       // Read failed.
 
-  uint8_t keyscanOct_shift = (uint8_t)(keyscanOct * 12);
+  uint16_t oct_presses = 0;                     // 13-bit mask of the keys held in this octave.
+  oct_presses |= (uint16_t)portA;               // GPA0..GPA7 into bits 0..7.
+  oct_presses |= ((uint16_t)portB & 0x1F) << 8; // GPB0..GPB4 into bits 8..12.
 
-  uint64_t snapshot_keyNotes;             // atomic snapshot, prevents interrupt from chopping 64b
+  uint8_t oct_shift = (uint8_t)(currentOct * 12); // Position of this octave's bottom C in keyNotes.
+
+  uint64_t snapshot_keyNotes; // Copied with interrupts off, in case an isr disrupts it.
   noInterrupts();
     snapshot_keyNotes = keyNotes;
   interrupts();
 
-  // extract the held notes from this octave
-  uint16_t keyscanOct_currentPresses = (snapshot_keyNotes >> keyscanOct_shift) & 0x0FFF; // bits 0-11: normal notes in this octave
+  // The keys of this octave that keyNotes currently holds, in the same 13-bit layout.
+  uint16_t oct_currentPresses = (snapshot_keyNotes >> oct_shift) & 0x0FFF; // Bits 0-11.
 
-  // bit 12: the octave's top C comes from the next octave's bottom C
-  if ( (keyscanOct_shift + 12) <= 60 && (snapshot_keyNotes & (1ULL << (keyscanOct_shift + 12))) ) keyscanOct_currentPresses |= (1U << 12);
+  // Bit 12: the top C, which is the next octave's bottom C in keyNotes.
+  if ( (oct_shift + 12) <= 60 && (snapshot_keyNotes & (1ULL << (oct_shift + 12))) ) oct_currentPresses |= (1U << 12);
 
-  uint16_t keyscanOct_rawPresses  =  keyscanOct_presses & ~keyscanOct_currentPresses; // new presses: rising edges, pre-debounce
-  uint16_t keyscanOct_rawReleases = ~keyscanOct_presses &  keyscanOct_currentPresses; // new releases: falling edges, pre-debounce
+  uint16_t oct_rawPresses  =  oct_presses & ~oct_currentPresses; // New presses, before debounce.
+  uint16_t oct_rawReleases = ~oct_presses &  oct_currentPresses; // New releases, before debounce.
 
-  if (keyscanOct > 0) {                   // delete bit0 that isn't C*1 (C*2-5)
-    keyscanOct_rawPresses  &= ~(1U << 0);
-    keyscanOct_rawReleases &= ~(1U << 0);
+  if (currentOct > 0) { // Ignore bit 0 above the first octave (it belongs to the octave below).
+    oct_rawPresses  &= ~(1U << 0);
+    oct_rawReleases &= ~(1U << 0);
   }
 
-  uint16_t keyscanOct_newPresses  = 0;    // post-debounce new presses in octave
-  uint16_t keyscanOct_newReleases = 0;    // post-debounce new releases in octave
-  uint32_t keyscanDebounce_ms  = millis(); // ms timer for debounce
+  uint16_t oct_newPresses  = 0;    // New presses in this octave, after debounce.
+  uint16_t oct_newReleases = 0;    // New releases in this octave, after debounce.
+  uint32_t now_ms  = millis();
 
-  // for each key in octave: ignore jitter unless longer than DEBOUNCE_TIME_MS, then register a valid new press / release
+  // Debounce: duration DEBOUNCE_TIME_MS, for new key presses and releases
   for (int i = 0; i < 13; i++) {
-    if (scanInterruptPending()) return;
-    if (keyscanOct_rawPresses & (1u << i)) {
-      if (keyscanDebounce_ms - keyscanDebounce_lastPress_ms[keyscanOct][i] > DEBOUNCE_TIME_MS) {
-        keyscanOct_newPresses |= (1u << i);                                 // register valid new press
-        keyscanDebounce_lastPress_ms[keyscanOct][i] = keyscanDebounce_ms;   // store press time
-  //      Serial.print(keyNames[i]); // diagnostic printing (remove if loop too slow)
-  //      Serial.print(keyscanOct+1);
-  //      Serial.println(" o");
+    if (scanInterruptPending()) return;   // Scan: a scan cycle is starting.
+    if (oct_rawPresses & (1u << i)) {
+      if (now_ms - lastPress_ms[currentOct][i] > DEBOUNCE_TIME_MS) {
+        oct_newPresses |= (1u << i);
+        lastPress_ms[currentOct][i] = now_ms;
       }
     }
-    if (keyscanOct_rawReleases & (1u << i)) {
-      if (keyscanDebounce_ms - keyscanDebounce_lastRelease_ms[keyscanOct][i] > DEBOUNCE_TIME_MS) {
-        keyscanOct_newReleases |= (1u << i);                                // register valid new release
-        keyscanDebounce_lastRelease_ms[keyscanOct][i] = keyscanDebounce_ms; // store release time
-   //     Serial.print(keyNames[i]); // diagnostic printing (remove if loop too slow)
-   //     Serial.print(keyscanOct+1);
-   //     Serial.println(" x");
+    if (oct_rawReleases & (1u << i)) {
+      if (now_ms - lastRelease_ms[currentOct][i] > DEBOUNCE_TIME_MS) {
+        oct_newReleases |= (1u << i);
+        lastRelease_ms[currentOct][i] = now_ms;
       }
     }
   }
 
-  if (keyscanOct > 0) {                   // safety: delete bit0 that isn't C*1 (C*2-5)
-    keyscanOct_newPresses  &= ~(1U << 0);
-    keyscanOct_newReleases &= ~(1U << 0);
+  if (currentOct > 0) { // Safety: ignore bit 0 again, as above.
+    oct_newPresses  &= ~(1U << 0);
+    oct_newReleases &= ~(1U << 0);
   }
 
-  // presses: bits 0..11 shift by keyscanOct_shift, bit 12 maps to shift+12
-  uint64_t keyscan_pressMask = ((uint64_t)(keyscanOct_newPresses & 0x0FFF)) << keyscanOct_shift;
-  if (keyscanOct_newPresses & (1U << 12)) {
-    if ((keyscanOct_shift + 12) <= 60) keyscan_pressMask |= (1ULL << (keyscanOct_shift + 12));
+  // Moves the presses into keyNotes positions: bits 0..11 shift by oct_shift, bit 12 to shift + 12.
+  uint64_t pressMask = ((uint64_t)(oct_newPresses & 0x0FFF)) << oct_shift;
+  if (oct_newPresses & (1U << 12)) {
+    if ((oct_shift + 12) <= 60) pressMask |= (1ULL << (oct_shift + 12));
   }
 
-  // releases: bits 0..11 shift by keyscanOct_shift, bit 12 maps to shift+12
-  uint64_t keyscan_releaseMask = ((uint64_t)(keyscanOct_newReleases & 0x0FFF)) << keyscanOct_shift;
-  if (keyscanOct_newReleases & (1U << 12)) {
-    if ((keyscanOct_shift + 12) <= 60) keyscan_releaseMask |= (1ULL << (keyscanOct_shift + 12));
+  // Same for releases.
+  uint64_t releaseMask = ((uint64_t)(oct_newReleases & 0x0FFF)) << oct_shift;
+  if (oct_newReleases & (1U << 12)) {
+    if ((oct_shift + 12) <= 60) releaseMask |= (1ULL << (oct_shift + 12));
   }
 
+  // Applies the presses and releases to keyNotes, with interrupts off in case of isr.
   uint64_t newMask;
   noInterrupts();
     newMask = keyNotes;
-    newMask |= keyscan_pressMask;
-    newMask &= ~keyscan_releaseMask;
+    newMask |= pressMask;
+    newMask &= ~releaseMask;
     keyNotes = newMask;
   interrupts();
 }

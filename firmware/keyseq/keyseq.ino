@@ -34,21 +34,22 @@ void setup() {
   menuSetup();           // Menu: encoder, buttons, 7-seg.
 }
 
-// Ordered by priority, returning early so the scan follower is always checked first.
+// The column interrupts (in Scan) do the time-critical work: driving the row lines as the
+// MT-240 strobes each column. The rest is handed to the loop by raising flags, which the loop
+// services in three parts ordered by priority. Parts 1 and 2 return early, so every pass
+// re-checks the scan flags before any idle-time work.
 void loop() {
 
-  // 1. Start of scan cycle.
-  // The col0 isr only raises a flag (it cannot start a timer itself),
-  // so the loop picks the flag up here and starts the pre-pulse timeout for it.
-  if (scanStartPending()){ // Scan: col0 flag raised, starts the pre-pulse timeout.
+// 1. Start of scan cycle: After a short pre-pulse timer to verify a real scan cycle, 
+//    lets the interrupts in Scan follow the MT240 column strobe and drive the current frame.
+  if (scanStartPending()){ // Scan: start-pending flag raised, starts the pre-pulse timeout.
     return;
   }
 
-  // 2. End of scan cycle.
-  // The last column isr (col10) raises a flag. The rows must stay driven until col10 is over.
-  // Loop waits it out here, then advances the sequencer and prepares the next frame.
-  if (scanEndPending()){     // Scan: col10 flag raised.
-    if (!scanFinishCycle()){ // Scan: still inside col10, otherwise clears the rows and the flag.
+// 2. End of scan cycle: waits out the last column and releases the rows, then clocks the
+//    sequencer one step and renders the next frame from the keyboard and sequencer notes.
+  if (scanEndPending()){     // Scan: end-pending flag raised, indicating last column.
+    if (!scanFinishCycle()){ // Scan: still inside last column, otherwise clears the rows and the flag.
       return;
     }
     sequencerClockStep();    // Sequencer: clock step, once per scan cycle.
@@ -59,7 +60,7 @@ void loop() {
   // 3. Idle-time services.
   // Slower polling and i2c work, kept out of the scan cycle so it cannot delay the row outputs.
   if (!scanIsActive()) {     // Scan: no scan cycle running.
-    keyscanStep();           // Keyboard: step to / read one octave of the separate keyboard.
+    keyboardStep();           // Keyboard: step to / read one octave of the separate keyboard.
     menuService();           // Menu: poll encoder + buttons, update 7-seg.
     commandService();        // Commands: handle a completed menu command.
     secondaryLink();         // Link: send the secondary MT-240's notes, once per scan cycle.
