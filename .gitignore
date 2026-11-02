@@ -19,3 +19,8 @@ Thumbs.db
 # Relay subsystem (temporary)
 firmware/keyseq/relay.h
 firmware/keyseq/relay.cpp
+
+# KiCad local state and generated files
+*.kicad_prl
+*-backups/
+fp-info-cache
