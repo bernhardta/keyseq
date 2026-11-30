@@ -10,7 +10,7 @@
 // emulating key presses.
 // The combined note mask is optionally routed to a secondary Arduino via an i2c link,
 // which independently emulates key presses on a secondary MT-240.
-// A 3-digit menu (encoder, buttons, 7-segment display) selects the song, tempo, and routing.
+// A 3-digit menu (encoder, buttons, 7-segment display) selects the song, tempo, routing, and song loop.
 
 #include <Arduino.h>
 #include <Wire.h> // i2c
@@ -22,7 +22,7 @@
 #include "link.h"       // Link: sends the secondary MT-240's note mask to the secondary Arduino.
 #include "output.h"     // Output: combines and routes the note masks, renders the next frame.
 
-#include "commands.h"   // Commands: decodes menu commands (song select, tempo, routing).
+#include "commands.h"   // Commands: decodes menu commands (song select, tempo, routing, song loop).
 
 // Note: order matters (rows off before sequencer reset, i2c before mcp config).
 void setup() {
@@ -34,10 +34,6 @@ void setup() {
   menuSetup();           // Menu: encoder, buttons, 7-seg.
 }
 
-// The column interrupts (in Scan) do the time-critical work: driving the row lines as the
-// MT-240 strobes each column. The rest is handed to the loop by raising flags, which the loop
-// services in three parts ordered by priority. Parts 1 and 2 return early, so every pass
-// re-checks the scan flags before any idle-time work.
 void loop() {
 
 // 1. Start of scan cycle: After a short pre-pulse timer to verify a real scan cycle, 

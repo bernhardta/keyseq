@@ -17,8 +17,8 @@ Thumbs.db
 *~
 
 # Relay subsystem (temporary)
-firmware/keyseq/relay.h
-firmware/keyseq/relay.cpp
+firmware/arduino/relay.h
+firmware/arduino/relay.cpp
 
 # KiCad local state and generated files
 *.kicad_prl

@@ -1,0 +1,27 @@
+{
+  signal: [
+    ["MT240",
+      { name: "COL0 sense pin",  wave: "1010..1.....|.............", node: ".AB......................." },
+      { name: "Column strobe",   wave: "x..=..=..=..|=..=..x......", data: ["col0", "col1", "col2", "col9", "col10"] },
+      { name: "",                node: "...E..F..................." }
+    ],
+    ["Arduino",
+      { name: "",                node: "................C...D....." },
+      { name: "Row outputs",     wave: "x...=.=..=..|=..=...x.....",
+        data: ["frame[0]", "frame[1]", "frame[2]", "frame[9]", "frame[10]"] },
+      { name: "loop()",          wave: "=====.......|...=...=..=..",
+        data: ["idle", "check", "idle", "check", "scan active: column ISRs drive rows", "hold col10", "clock + render", "idle services"] },
+      { name: "",                node: ".PQRS....................." }
+    ]
+  ],
+  edge: [
+    "A<->B pre-pulse",
+    "E<->F ~121.7 µs",
+    "C<->D 130 µs",
+    "P<->Q 20 µs",
+    "R<->S 20 µs"
+  ],
+  head: { text: "KeySeq Scan Cycle (Primary Arduino & Casio MT240)" },
+  foot: { text: "Idle Services = external keyboard, menu, commands, I2C to Secondary" },
+  config: { hscale: 2 }
+}
