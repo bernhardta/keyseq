@@ -2,9 +2,7 @@
 
 KeySeq plays a Casio MT-240 synthesizer by injecting keypresses straight into its keyboard matrix. To the instrument, they are indistinguishable from real keys.
 
-<video src="media/keyseq_demo.mp4" controls width="100%">
-  <a href="media/keyseq_demo.mp4">KeySeq demo video</a>
-</video>
+https://github.com/user-attachments/assets/15782f60-8ca3-457f-9cb9-d7aca81c7b18
 
 ## Why not MIDI?
 
