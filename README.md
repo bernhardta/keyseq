@@ -8,9 +8,9 @@ https://github.com/user-attachments/assets/15782f60-8ca3-457f-9cb9-d7aca81c7b18
 
 MIDI notes pass through the instrument's firmware, which adds latency and jitter. KeySeq bypasses the firmware entirely:
 
-- **No translation layer.** Notes arrive as electrical keypresses, not messages to be parsed.
-- **Locked to the instrument's clock.** Notes land in step with the MT-240's own key scan, frame by frame, and the sequencer is clocked by that scan rather than a separate timer.
-- **Beyond human hands.** Programmed sequences play patterns, speeds, and chords no performer could.
+- **No translation layer.** Notes arrive as electrical keypresses.
+- **Locked to the instrument's clock.** Notes land in step with the MT-240's own key scan, frame by frame.
+- **Beyond human hands.** A programmed Sequencer plays notes, patterns, chords at uS-level speeds.
 - **Multi-instrument sync.** Two linked KeySeq systems drive two MT-240s within one scan cycle of each other.
 
 ## How it was built
