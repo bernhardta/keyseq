@@ -17,13 +17,13 @@ MIDI notes pass through the instrument's firmware, which adds latency and jitter
 
 ![KeySeq overview diagram](media/overview_diagram.png)
 
-**Hardware.** A sense circuit turns the MT-240's column strobes into clean interrupts on an Arduino GIGA R1. An injection circuit drives the row lines with the same pulse shape a real keypress returns. [Details](hardware/README.md)
+**Hardware.** A sense circuit turns the MT-240's column strobes into clean interrupts on an Arduino GIGA R1. An injection circuit drives the row lines with the same pulse shape of a real keypress. [Details](hardware/README.md)
 
 ![Primary schematic: column sense (left), Arduino GIGA, row injection (right)](media/keyseq_schematics_preview_3.png)
 
-**Firmware.** A state machine follows the scan cycle in real time: columns arrive ~122 µs apart, a spurious pre-pulse is rejected within 20 µs, and each column's six rows are set in one register write. Frames are double-buffered so the instrument never sees a half-rendered chord, and slow work (I2C, keyboard, menu) runs only between scan cycles. [Details](firmware/README.md#architecture)
+**Firmware.** A state machine follows the scan cycle in real time: columns arrive ~122 µs apart, and each column's six rows are set in one register write. Frames are rendered in advance and double-buffered so the instrument never sees dropped notes. Other services (I2C, sequencer, external keyboard, menu) runs between scan cycles. [Details](firmware/README.md#architecture)
 
-**Inputs.** Notes come from a separately scanned keyboard played live, or from a built-in sequencer, merged and routed to either or both instruments.
+**Inputs.** Notes come from a separately scanned keyboard played live, or from a built-in sequencer, merged and routed to one or two instruments.
 
 **Verification.** Every timing stage was validated on an oscilloscope. Below, KeySeq holds a C7 chord: rows 0, 1, and 4 injected against the column 0 strobe.
 
