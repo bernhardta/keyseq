@@ -160,6 +160,16 @@ void sequencerSelectSong(uint8_t song) {
             activeEventCount = eventCount_song11;
             break;
 
+        case 12:
+            activeSequencerEvents = sequencerEvents_song12;
+            activeEventCount = eventCount_song12;
+            break;
+
+        case 13:
+            activeSequencerEvents = sequencerEvents_song13;
+            activeEventCount = eventCount_song13;
+            break;
+
         default:
             return;
     }

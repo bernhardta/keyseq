@@ -3,7 +3,7 @@
 Two Arduino GIGA R1 boards. The **Primary** follows one MT-240's key scan, renders and routes notes, and performs off-cycle services. The **Secondary** follows a second MT-240 and plays notes received by the Primary over I2C.
 
 ```
-arduino/
+keyseq/
 ├── keyseq.ino               Primary: setup() and main loop
 ├── scan.cpp/.h              Scan follower, column ISRs, row outputs, frame buffers
 ├── output.cpp/.h            Merges note masks, renders the next frame
@@ -14,6 +14,7 @@ arduino/
 ├── menu.cpp/.h              Encoder, buttons, 7-segment display
 ├── commands.cpp/.h          Decodes menu commands
 ├── link.cpp/.h              Sends the Secondary's note mask over I2C
+├── relay.cpp/.h             Relay outputs (drone switch), currently disabled
 ├── sequencer_format.md      Song event format
 └── keyseq-secondary/        Secondary: same scan follower, receives masks over I2C
 ```
@@ -55,13 +56,13 @@ Commands are three digits: turn the encoder, press **Enter** per digit; the thir
 
 The sequencer ticks every scan cycle at tempo `199` and every 100 scan cycles at tempo `100`.
 
-**Adding a song:** add `sequencerEvents_songN[]` and `eventCount_songN` to [songs.h](arduino/songs.h), then a `case N:` in `sequencerSelectSong()` in [sequencer.cpp](arduino/sequencer.cpp). Events are `{eventTicks, eventType, eventNote}`; `eventTicks = 0` fires with the previous event (chords). See [sequencer_format.md](arduino/sequencer_format.md).
+**Adding a song:** add `sequencerEvents_songN[]` and `eventCount_songN` to [songs.h](keyseq/songs.h), then a `case N:` in `sequencerSelectSong()` in [sequencer.cpp](keyseq/sequencer.cpp). Events are `{eventTicks, eventType, eventNote}`; `eventTicks = 0` fires with the previous event (chords). See [sequencer_format.md](keyseq/sequencer_format.md).
 
 ## Building and flashing
 
 Requires Arduino IDE 2.x (or `arduino-cli`), the **Arduino Mbed OS GIGA Boards** package (the code uses STM32H747 registers directly, so GIGA only), and the **Debounce** library (Primary only).
 
-Upload `arduino/keyseq.ino` to the Primary and `arduino/keyseq-secondary/keyseq-secondary.ino` to the Secondary, both as **Arduino GIGA R1 WiFi**. The Primary is I2C controller; the keyboard's MCP23017 sits at `0x20`. Wiring: [hardware/README.md](../hardware/README.md).
+Upload `keyseq/keyseq.ino` to the Primary and `keyseq/keyseq-secondary/keyseq-secondary.ino` to the Secondary, both as **Arduino GIGA R1 WiFi**. The Primary is I2C controller; the keyboard's MCP23017 sits at `0x20`. Wiring: [hardware/README.md](../hardware/README.md).
 
 | Function (Primary) | Pins |
 |---|---|
