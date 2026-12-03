@@ -38,7 +38,7 @@ Each CryptWarbler module exploits one of these subsystems. KeySeq drives the key
 | --- | --- |
 | [`cryptwarbler_image.JPG`](cryptwarbler_image.JPG) | CryptWarbler, the modified Casio MT-240 |
 | [`cryptwarbler_spiral_image.JPG`](cryptwarbler_spiral_image.JPG) | Timbre Wavetable Controller |
-| [`circuit_image.JPG`](circuit_image.JPG) | KeySeq circuit |
+| [`keyseq_demo.mp4`](keyseq_demo.mp4) | KeySeq demo video |
 | [`overview_diagram.png`](overview_diagram.png) | KeySeq overview diagram |
 | [`source_files/keyseq_overview.pdf`](source_files/keyseq_overview.pdf) | KeySeq overview diagram, PDF |
 | [`../firmware/architecture_diagram.png`](../firmware/architecture_diagram.png) | KeySeq firmware architecture diagram |
